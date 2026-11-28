@@ -199,7 +199,7 @@ class Analysis(
     )
 
     repository_context: Mapped[dict[str, object] | None] = mapped_column(
-        JSONB,
+        JSONB(none_as_null=True),
         nullable=True,
     )
 
@@ -209,7 +209,7 @@ class Analysis(
     )
 
     ai_execution_telemetry: Mapped[dict[str, object] | None] = mapped_column(
-        JSONB,
+        JSONB(none_as_null=True),
         nullable=True,
     )
 
