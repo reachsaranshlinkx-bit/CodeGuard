@@ -131,6 +131,151 @@ async def test_run_once_processes_job_and_marks_it_completed(
     assert saved.lease_expires_at is None
 
 
+async def test_run_once_renews_lease_while_processor_is_running(
+    queue: WebhookJobQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enqueue_test_job(queue)
+
+    processor = AsyncMock()
+    processing_started = asyncio.Event()
+    finish_processing = asyncio.Event()
+    renewal_seen = asyncio.Event()
+
+    async def wait_for_finish(**_: object) -> None:
+        processing_started.set()
+        await finish_processing.wait()
+
+    processor.process.side_effect = wait_for_finish
+
+    original_renew = queue.renew_job_lease
+    renewal_calls: list[tuple[str, int]] = []
+    loop = asyncio.get_running_loop()
+
+    def track_renewal(
+        delivery_id: str,
+        *,
+        attempt: int,
+        lease_seconds: int = 300,
+    ) -> None:
+        original_renew(
+            delivery_id,
+            attempt=attempt,
+            lease_seconds=lease_seconds,
+        )
+        renewal_calls.append((delivery_id, attempt))
+        loop.call_soon_threadsafe(renewal_seen.set)
+
+    monkeypatch.setattr(queue, "renew_job_lease", track_renewal)
+
+    worker = WebhookJobWorker(
+        queue=queue,
+        processor=processor,
+        lease_seconds=1,
+    )
+
+    worker_task = asyncio.create_task(worker.run_once())
+
+    try:
+        await asyncio.wait_for(processing_started.wait(), timeout=1)
+        await asyncio.wait_for(renewal_seen.wait(), timeout=2)
+    finally:
+        finish_processing.set()
+        await asyncio.wait_for(worker_task, timeout=2)
+
+    assert worker_task.result() is True
+    assert renewal_calls
+    assert all(
+        delivery_id == "delivery-worker-001" and attempt == 1
+        for delivery_id, attempt in renewal_calls
+    )
+
+
+async def test_run_once_does_not_complete_after_heartbeat_loses_reclaimed_lease(
+    queue: WebhookJobQueue,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enqueue_test_job(queue)
+
+    processor = AsyncMock()
+    processing_started = asyncio.Event()
+    finish_processing = asyncio.Event()
+    renewal_rejected = asyncio.Event()
+    loop = asyncio.get_running_loop()
+
+    async def wait_for_finish(**_: object) -> None:
+        processing_started.set()
+        await finish_processing.wait()
+
+    processor.process.side_effect = wait_for_finish
+
+    original_renew = queue.renew_job_lease
+
+    def observe_renewal(
+        delivery_id: str,
+        *,
+        attempt: int,
+        lease_seconds: int = 300,
+    ) -> None:
+        try:
+            original_renew(
+                delivery_id,
+                attempt=attempt,
+                lease_seconds=lease_seconds,
+            )
+        except ValueError:
+            loop.call_soon_threadsafe(renewal_rejected.set)
+            raise
+
+    monkeypatch.setattr(queue, "renew_job_lease", observe_renewal)
+
+    worker = WebhookJobWorker(
+        queue=queue,
+        processor=processor,
+        lease_seconds=1,
+        max_attempts=3,
+    )
+
+    worker_task = asyncio.create_task(worker.run_once())
+
+    try:
+        await asyncio.wait_for(processing_started.wait(), timeout=1)
+
+        # Simulate the original worker's lease expiring.
+        with sqlite3.connect(queue.database_path) as connection:
+            connection.execute(
+                """
+                UPDATE webhook_jobs
+                SET lease_expires_at = ?
+                WHERE delivery_id = ?
+                """,
+                ("2000-01-01T00:00:00+00:00", "delivery-worker-001"),
+            )
+
+        # A second worker successfully reclaims the job.
+        reclaimed = queue.claim_next_job(max_attempts=3)
+
+        assert reclaimed is not None
+        assert reclaimed.attempts == 2
+
+        # Wait until the original worker's heartbeat detects stale ownership.
+        await asyncio.wait_for(renewal_rejected.wait(), timeout=2)
+
+    finally:
+        finish_processing.set()
+        await asyncio.wait_for(worker_task, timeout=2)
+
+    assert worker_task.result() is True
+
+    saved = queue.get_job("delivery-worker-001")
+
+    assert saved is not None
+    assert saved.status == "processing"
+    assert saved.attempts == 2
+    assert saved.lease_expires_at is not None
+    assert saved.last_error is None
+
+
 async def test_run_once_schedules_retry_when_processing_fails(
     queue: WebhookJobQueue,
 ) -> None:
