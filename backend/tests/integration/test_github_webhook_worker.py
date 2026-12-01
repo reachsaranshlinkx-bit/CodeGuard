@@ -4,7 +4,9 @@ import json
 import time
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -29,6 +31,61 @@ from codeguard.services.pull_request_analyzer import (
 from codeguard.services.webhook_job_worker import WebhookJobWorker
 
 SECRET = "test-webhook-worker-secret"
+
+
+class FakeDatabaseConnection:
+    async def execute(self, statement: object) -> None:
+        return None
+
+
+class FakeDatabaseConnectionContext:
+    def __init__(self, connection: FakeDatabaseConnection) -> None:
+        self.connection = connection
+
+    async def __aenter__(self) -> FakeDatabaseConnection:
+        return self.connection
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        return None
+
+
+class FakeDatabaseEngine:
+    def __init__(self) -> None:
+        self.connection = FakeDatabaseConnection()
+
+    def connect(self) -> FakeDatabaseConnectionContext:
+        return FakeDatabaseConnectionContext(self.connection)
+
+    async def dispose(self) -> None:
+        pass
+
+
+@pytest.fixture
+def fake_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> SecretStr:
+    engine = FakeDatabaseEngine()
+    session_factory = object()
+
+    monkeypatch.setattr(
+        main,
+        "create_database_engine",
+        lambda database_url: engine,
+    )
+    monkeypatch.setattr(
+        main,
+        "create_session_factory",
+        lambda actual_engine: session_factory,
+    )
+
+    return SecretStr(
+        "postgresql+psycopg://test_user:test_password@localhost:5434/codeguard"
+    )
 
 
 class FakeGitHubClient:
@@ -82,11 +139,17 @@ class FakeReviewProcessor:
     def __init__(
         self,
         *,
-        analyzer,
+        workflow_service,
+        recovery_service,
         github_client,
         publishing_enabled: bool,
     ) -> None:
         self.arguments = None
+        self.delivery_id = None
+        self.workflow_service = workflow_service
+        self.recovery_service = recovery_service
+        self.github_client = github_client
+        self.publishing_enabled = publishing_enabled
         self.processed_event = Event()
 
     async def process(
@@ -95,14 +158,17 @@ class FakeReviewProcessor:
         owner: str,
         repo: str,
         pull_number: int,
+        delivery_id: str | None = None,
     ) -> None:
         self.arguments = (owner, repo, pull_number)
+        self.delivery_id = delivery_id
         self.processed_event.set()
 
 
 def test_webhook_is_received_and_processed_by_background_worker(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     processors: list[FakeReviewProcessor] = []
@@ -116,12 +182,14 @@ def test_webhook_is_received_and_processed_by_background_worker(
 
     def fake_processor_factory(
         *,
-        analyzer,
+        workflow_service,
+        recovery_service,
         github_client,
         publishing_enabled: bool,
     ) -> FakeReviewProcessor:
         processor = FakeReviewProcessor(
-            analyzer=analyzer,
+            workflow_service=workflow_service,
+            recovery_service=recovery_service,
             github_client=github_client,
             publishing_enabled=publishing_enabled,
         )
@@ -143,6 +211,7 @@ def test_webhook_is_received_and_processed_by_background_worker(
         _env_file=None,
         github_webhook_secret=SecretStr(SECRET),
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_worker_poll_interval_seconds=1,
         webhook_database_path=tmp_path / "webhook_worker.sqlite3",
     )
@@ -200,6 +269,8 @@ def test_webhook_is_received_and_processed_by_background_worker(
             "CodeGuard",
             42,
         )
+        assert processor.delivery_id == delivery_id
+        assert processor.recovery_service is not None
 
         deadline = time.monotonic() + 3
         job = app.state.webhook_job_queue.get_job(delivery_id)
@@ -223,7 +294,8 @@ def test_webhook_is_received_and_processed_by_background_worker(
 
 def test_webhook_worker_retries_failed_processing(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     processors = []
@@ -240,7 +312,8 @@ def test_webhook_worker_retries_failed_processing(
         def __init__(
             self,
             *,
-            analyzer,
+            workflow_service,
+            recovery_service,
             github_client,
             publishing_enabled: bool,
         ) -> None:
@@ -252,6 +325,7 @@ def test_webhook_worker_retries_failed_processing(
             owner: str,
             repo: str,
             pull_number: int,
+            delivery_id: str | None = None,
         ) -> None:
             self.calls += 1
 
@@ -262,12 +336,14 @@ def test_webhook_worker_retries_failed_processing(
 
     def fake_processor_factory(
         *,
-        analyzer,
+        workflow_service,
+        recovery_service,
         github_client,
         publishing_enabled: bool,
     ) -> FlakyReviewProcessor:
         processor = FlakyReviewProcessor(
-            analyzer=analyzer,
+            workflow_service=workflow_service,
+            recovery_service=recovery_service,
             github_client=github_client,
             publishing_enabled=publishing_enabled,
         )
@@ -310,6 +386,7 @@ def test_webhook_worker_retries_failed_processing(
         _env_file=None,
         github_webhook_secret=SecretStr(SECRET),
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_worker_poll_interval_seconds=1,
         webhook_worker_retry_delay_seconds=0,
         webhook_database_path=tmp_path / "webhook_retry.sqlite3",
@@ -386,7 +463,8 @@ def test_webhook_worker_retries_failed_processing(
 
 def test_webhook_worker_stops_after_maximum_attempts(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     processors = []
@@ -403,7 +481,8 @@ def test_webhook_worker_stops_after_maximum_attempts(
         def __init__(
             self,
             *,
-            analyzer,
+            workflow_service,
+            recovery_service,
             github_client,
             publishing_enabled: bool,
         ) -> None:
@@ -415,6 +494,7 @@ def test_webhook_worker_stops_after_maximum_attempts(
             owner: str,
             repo: str,
             pull_number: int,
+            delivery_id: str | None = None,
         ) -> None:
             self.calls += 1
 
@@ -425,12 +505,14 @@ def test_webhook_worker_stops_after_maximum_attempts(
 
     def fake_processor_factory(
         *,
-        analyzer,
+        workflow_service,
+        recovery_service,
         github_client,
         publishing_enabled: bool,
     ) -> AlwaysFailingProcessor:
         processor = AlwaysFailingProcessor(
-            analyzer=analyzer,
+            workflow_service=workflow_service,
+            recovery_service=recovery_service,
             github_client=github_client,
             publishing_enabled=publishing_enabled,
         )
@@ -474,6 +556,7 @@ def test_webhook_worker_stops_after_maximum_attempts(
         github_webhook_secret=SecretStr(SECRET),
         webhook_worker_enabled=True,
         webhook_worker_poll_interval_seconds=1,
+        database_url=fake_database_url,
         webhook_worker_max_attempts=2,
         webhook_worker_retry_delay_seconds=0,
         webhook_database_path=tmp_path / "webhook_exhaustion.sqlite3",
@@ -548,7 +631,8 @@ def test_webhook_worker_stops_after_maximum_attempts(
 
 def test_signed_webhook_publishes_only_matched_ai_assessments(
     tmp_path: Path,
-    monkeypatch,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_database_url: SecretStr,
 ) -> None:
     owner = "octocat"
     repo = "CodeGuard"
@@ -659,6 +743,35 @@ def test_signed_webhook_publishes_only_matched_ai_assessments(
     analyzer = FakeAnalyzer()
     created_clients: list[FakeGitHubClient] = []
 
+    class FakeReviewWorkflowService:
+        def __init__(
+            self,
+            *,
+            session_factory,
+            github_client,
+            analyzer,
+        ) -> None:
+            self._analyzer = analyzer
+
+        async def execute(
+            self,
+            *,
+            owner: str,
+            repo: str,
+            pull_number: int,
+            delivery_id: str | None = None,
+        ):
+            analysis_result = await self._analyzer.analyze(
+                owner,
+                repo,
+                pull_number,
+            )
+
+            return SimpleNamespace(
+                analysis=analysis_result,
+                report=build_review_report(analysis_result),
+            )
+
     def fake_client_factory(token: str | None = None) -> FakeGitHubClient:
         client = FakeGitHubClient(token=token)
         created_clients.append(client)
@@ -670,12 +783,48 @@ def test_signed_webhook_publishes_only_matched_ai_assessments(
         "PullRequestAnalyzer",
         lambda **kwargs: analyzer,
     )
+    monkeypatch.setattr(
+        main,
+        "ReviewWorkflowService",
+        FakeReviewWorkflowService,
+    )
+
+    recovery_calls = []
+
+    class FakePersistedReviewRecoveryService:
+        def __init__(self, *, session_factory) -> None:
+            self.session_factory = session_factory
+
+        async def recover(
+            self,
+            *,
+            delivery_id: str,
+            owner: str,
+            repo: str,
+            pull_number: int,
+        ):
+            recovery_calls.append(
+                {
+                    "delivery_id": delivery_id,
+                    "owner": owner,
+                    "repo": repo,
+                    "pull_number": pull_number,
+                }
+            )
+            return None
+
+    monkeypatch.setattr(
+        main,
+        "PersistedReviewRecoveryService",
+        FakePersistedReviewRecoveryService,
+    )
 
     settings = Settings(
         _env_file=None,
         github_webhook_secret=SecretStr(SECRET),
         enable_review_publishing=True,
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_worker_poll_interval_seconds=1,
         webhook_database_path=tmp_path / "webhook_ai_publish.sqlite3",
     )
@@ -732,6 +881,16 @@ def test_signed_webhook_publishes_only_matched_ai_assessments(
         assert job.attempts == 1
 
     assert analyzer.calls == [(owner, repo, pull_number)]
+
+    assert recovery_calls == [
+        {
+            "delivery_id": delivery_id,
+            "owner": owner,
+            "repo": repo,
+            "pull_number": pull_number,
+        }
+    ]
+
     assert len(created_clients) == 1
 
     github = created_clients[0]

@@ -1,6 +1,9 @@
 from uuid import uuid4
 
-from codeguard.db.mappers import map_review_findings
+from codeguard.db.mappers import (
+    map_persisted_review_findings,
+    map_review_findings,
+)
 from codeguard.db.models import Finding
 from codeguard.review.finding_models import ReviewFinding
 
@@ -21,6 +24,37 @@ def make_review_finding() -> ReviewFinding:
         remediation="Use parameterized queries.",
         references=("https://example.com/first", "https://example.com/second"),
     )
+
+
+def test_map_persisted_review_findings_returns_empty_tuple() -> None:
+    assert map_persisted_review_findings(()) == ()
+
+
+def test_map_persisted_review_findings_preserves_all_fields() -> None:
+    original = make_review_finding()
+
+    persisted = map_review_findings(uuid4(), (original,))
+
+    result = map_persisted_review_findings(persisted)
+
+    assert result == (original,)
+    assert isinstance(result, tuple)
+
+    restored = result[0]
+
+    assert restored.fingerprint == original.fingerprint
+    assert restored.rule_id == original.rule_id
+    assert restored.title == original.title
+    assert restored.severity == original.severity
+    assert restored.confidence == original.confidence
+    assert restored.message == original.message
+    assert restored.description == original.description
+    assert restored.file_path == original.file_path
+    assert restored.line_number == original.line_number
+    assert restored.cwe == original.cwe
+    assert restored.evidence == original.evidence
+    assert restored.remediation == original.remediation
+    assert restored.references == original.references
 
 
 def test_map_review_findings_returns_empty_list_for_empty_input() -> None:

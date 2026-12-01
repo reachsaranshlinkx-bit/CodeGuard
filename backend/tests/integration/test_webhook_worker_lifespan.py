@@ -27,6 +27,39 @@ from codeguard.core.config import Settings
 from codeguard.main import run_webhook_worker
 
 
+class FakeDatabaseConnection:
+    async def execute(self, statement: object) -> None:
+        return None
+
+
+class FakeDatabaseConnectionContext:
+    def __init__(self, connection: FakeDatabaseConnection) -> None:
+        self.connection = connection
+
+    async def __aenter__(self) -> FakeDatabaseConnection:
+        return self.connection
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: object,
+    ) -> None:
+        return None
+
+
+class FakeDatabaseEngine:
+    def __init__(self) -> None:
+        self.connection = FakeDatabaseConnection()
+        self.disposed = False
+
+    def connect(self) -> FakeDatabaseConnectionContext:
+        return FakeDatabaseConnectionContext(self.connection)
+
+    async def dispose(self) -> None:
+        self.disposed = True
+
+
 class FakeGitHubClient:
     """Fake GitHub client for application lifecycle tests."""
 
@@ -88,6 +121,7 @@ def test_worker_remains_disabled_by_default(
 def test_mock_provider_is_injected_into_analyzer(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     analyzers = []
@@ -116,11 +150,13 @@ def test_mock_provider_is_injected_into_analyzer(
         def __init__(
             self,
             *,
-            analyzer,
+            workflow_service,
+            recovery_service,
             github_client,
             publishing_enabled: bool,
         ) -> None:
-            analyzers.append(analyzer)
+            self.recovery_service = recovery_service
+            analyzers.append(workflow_service._analyzer)
 
     def provider_selection_factory_spy(settings: Settings):
         selection = create_ai_review_provider_selection(settings)
@@ -150,6 +186,7 @@ def test_mock_provider_is_injected_into_analyzer(
         _env_file=None,
         environment="testing",
         ai_provider="mock",
+        database_url=fake_database_url,
         webhook_worker_enabled=True,
         webhook_database_path=tmp_path / "mock-provider.sqlite3",
     )
@@ -198,6 +235,7 @@ def test_mock_provider_is_injected_into_analyzer(
 def test_selected_provider_client_is_closed_during_lifespan_shutdown(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     selected_providers: list[ClosableMockAIReviewProvider] = []
@@ -244,6 +282,7 @@ def test_selected_provider_client_is_closed_during_lifespan_shutdown(
             _env_file=None,
             environment="testing",
             ai_provider="mock",
+            database_url=fake_database_url,
             webhook_worker_enabled=True,
             webhook_database_path=tmp_path / "provider-lifecycle.sqlite3",
         )
@@ -263,6 +302,7 @@ def test_selected_provider_client_is_closed_during_lifespan_shutdown(
 def test_openai_provider_is_selected_injected_and_closed_during_lifespan(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     created_providers: list[OpenAIReviewProvider] = []
@@ -299,11 +339,13 @@ def test_openai_provider_is_selected_injected_and_closed_during_lifespan(
         def __init__(
             self,
             *,
-            analyzer,
+            workflow_service,
+            recovery_service,
             github_client,
             publishing_enabled: bool,
         ) -> None:
-            analyzers.append(analyzer)
+            self.recovery_service = recovery_service
+            analyzers.append(workflow_service._analyzer)
 
     async def fake_worker_loop(
         *,
@@ -331,6 +373,7 @@ def test_openai_provider_is_selected_injected_and_closed_during_lifespan(
         _env_file=None,
         environment="testing",
         ai_provider="openai",
+        database_url=fake_database_url,
         openai_api_key="test-openai-key-not-a-real-credential",
         openai_model="gpt-test-model",
         openai_request_timeout_seconds=8.5,
@@ -368,6 +411,7 @@ def test_openai_provider_is_selected_injected_and_closed_during_lifespan(
 def test_enabled_worker_starts_and_shuts_down_cleanly(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     worker_started = Event()
@@ -404,6 +448,7 @@ def test_enabled_worker_starts_and_shuts_down_cleanly(
     settings = Settings(
         _env_file=None,
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_worker_poll_interval_seconds=2,
         webhook_database_path=tmp_path / "enabled.sqlite3",
     )
@@ -450,6 +495,7 @@ async def test_background_loop_continues_after_processing_job() -> None:
 def test_enabled_lifespan_processes_queued_job(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     processors = []
@@ -467,12 +513,15 @@ def test_enabled_lifespan_processes_queued_job(
         def __init__(
             self,
             *,
-            analyzer,
+            workflow_service,
+            recovery_service,
             github_client,
             publishing_enabled: bool,
         ) -> None:
             self.arguments = None
-            self.analyzer = analyzer
+            self.workflow_service = workflow_service
+            self.recovery_service = recovery_service
+            self.analyzer = workflow_service._analyzer
             self.github_client = github_client
 
         async def process(
@@ -481,18 +530,21 @@ def test_enabled_lifespan_processes_queued_job(
             owner: str,
             repo: str,
             pull_number: int,
+            delivery_id: str | None = None,
         ) -> None:
             self.arguments = (owner, repo, pull_number)
             processed_event.set()
 
     def fake_processor_factory(
         *,
-        analyzer,
+        workflow_service,
+        recovery_service,
         github_client,
         publishing_enabled: bool,
     ) -> FakeReviewProcessor:
         processor = FakeReviewProcessor(
-            analyzer=analyzer,
+            workflow_service=workflow_service,
+            recovery_service=recovery_service,
             github_client=github_client,
             publishing_enabled=publishing_enabled,
         )
@@ -513,6 +565,7 @@ def test_enabled_lifespan_processes_queued_job(
     settings = Settings(
         _env_file=None,
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_worker_poll_interval_seconds=1,
         webhook_database_path=tmp_path / "processing.sqlite3",
     )
@@ -536,6 +589,7 @@ def test_enabled_lifespan_processes_queued_job(
         assert len(processors) == 1
 
         processor = processors[0]
+        assert processor.recovery_service is not None
 
         assert isinstance(
             processor.analyzer._repository_context_builder,
@@ -581,6 +635,7 @@ def test_enabled_lifespan_processes_queued_job(
 def test_github_client_is_closed_if_provider_selection_fails(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
 
@@ -605,6 +660,7 @@ def test_github_client_is_closed_if_provider_selection_fails(
     settings = Settings(
         _env_file=None,
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_database_path=tmp_path / "provider-failure.sqlite3",
     )
     app = main.create_app(settings=settings)
@@ -620,6 +676,7 @@ def test_github_client_is_closed_if_provider_selection_fails(
 def test_coordinator_construction_failure_does_not_fall_back_to_engine(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     analyzer_construction_attempts = []
@@ -651,6 +708,7 @@ def test_coordinator_construction_failure_does_not_fall_back_to_engine(
             _env_file=None,
             environment="testing",
             ai_provider="mock",
+            database_url=fake_database_url,
             webhook_worker_enabled=True,
             webhook_database_path=tmp_path / "coordinator-failure.sqlite3",
         )
@@ -670,6 +728,7 @@ def test_mock_provider_cannot_start_in_staging_or_production(
     environment: str,
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
 
@@ -694,6 +753,7 @@ def test_mock_provider_cannot_start_in_staging_or_production(
     settings = Settings.model_construct(
         environment=environment,
         ai_provider="mock",
+        database_url=fake_database_url,
         webhook_worker_enabled=True,
         webhook_database_path=tmp_path / f"{environment}-mock.sqlite3",
     )
@@ -710,6 +770,7 @@ def test_mock_provider_cannot_start_in_staging_or_production(
 def test_shutdown_waits_for_active_review_to_finish(
     tmp_path: Path,
     monkeypatch,
+    fake_database_url: SecretStr,
 ) -> None:
     created_clients: list[FakeGitHubClient] = []
     processing_started = Event()
@@ -729,6 +790,7 @@ def test_shutdown_waits_for_active_review_to_finish(
             owner: str,
             repo: str,
             pull_number: int,
+            delivery_id: str | None = None,
         ) -> None:
             processing_started.set()
 
@@ -739,7 +801,8 @@ def test_shutdown_waits_for_active_review_to_finish(
 
     def fake_processor_factory(
         *,
-        analyzer,
+        workflow_service,
+        recovery_service,
         github_client,
         publishing_enabled: bool,
     ) -> SlowFakeReviewProcessor:
@@ -759,6 +822,7 @@ def test_shutdown_waits_for_active_review_to_finish(
     settings = Settings(
         _env_file=None,
         webhook_worker_enabled=True,
+        database_url=fake_database_url,
         webhook_worker_poll_interval_seconds=1,
         webhook_database_path=tmp_path / "graceful_shutdown.sqlite3",
     )
@@ -794,3 +858,26 @@ def test_shutdown_waits_for_active_review_to_finish(
 
     assert len(created_clients) == 1
     assert created_clients[0].closed is True
+
+
+@pytest.fixture
+def fake_database_url(
+    monkeypatch: pytest.MonkeyPatch,
+) -> SecretStr:
+    engine = FakeDatabaseEngine()
+    session_factory = object()
+
+    def create_engine(database_url: SecretStr) -> FakeDatabaseEngine:
+        assert database_url.get_secret_value().endswith("@localhost:5434/codeguard")
+        return engine
+
+    def create_factory(actual_engine: FakeDatabaseEngine) -> object:
+        assert actual_engine is engine
+        return session_factory
+
+    monkeypatch.setattr(main, "create_database_engine", create_engine)
+    monkeypatch.setattr(main, "create_session_factory", create_factory)
+
+    return SecretStr(
+        "postgresql+psycopg://test_user:test_password@localhost:5434/codeguard"
+    )

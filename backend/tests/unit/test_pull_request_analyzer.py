@@ -1722,3 +1722,43 @@ def test_analyzer_rejects_simultaneous_engine_and_coordinator_injection() -> Non
             ai_review_engine=RecordingAIReviewEngine(MockAIReviewProvider()),
             ai_execution_coordinator=RecordingAIExecutionCoordinator(),  # type: ignore[arg-type]
         )
+
+
+@pytest.mark.asyncio
+async def test_analyze_uses_preloaded_pull_request() -> None:
+    client = FakeGitHubClient()
+    analyzer = PullRequestAnalyzer(github_client=client)
+
+    pull_request = make_pull_request()
+
+    result = await analyzer.analyze(
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=42,
+        pull_request=pull_request,
+    )
+
+    assert result.pull_number == 42
+    assert result.title == "Improve authentication"
+
+    # The GitHub PR metadata endpoint must not be called again.
+    assert client.metadata_calls == []
+
+
+@pytest.mark.asyncio
+async def test_analyze_rejects_mismatched_preloaded_pull_request() -> None:
+    client = FakeGitHubClient()
+    analyzer = PullRequestAnalyzer(github_client=client)
+
+    with pytest.raises(
+        ValueError,
+        match="does not match pull_number",
+    ):
+        await analyzer.analyze(
+            owner="octocat",
+            repo="CodeGuard",
+            pull_number=43,
+            pull_request=make_pull_request(),
+        )
+
+    assert client.metadata_calls == []

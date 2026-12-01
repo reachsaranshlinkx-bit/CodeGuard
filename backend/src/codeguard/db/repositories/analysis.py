@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from codeguard.db.models import Analysis
@@ -112,6 +112,247 @@ class AnalysisRepository:
 
         return analysis
 
+    async def claim_for_execution(
+        self,
+        analysis_id: UUID,
+        *,
+        lease_token: UUID,
+        lease_seconds: int,
+    ) -> Analysis | None:
+        """Atomically claim a queued analysis or reclaim an expired lease."""
+
+        if not isinstance(analysis_id, UUID):
+            raise ValueError("analysis_id must be a UUID.")
+
+        if not isinstance(lease_token, UUID):
+            raise ValueError("lease_token must be a UUID.")
+
+        if (
+            isinstance(lease_seconds, bool)
+            or not isinstance(lease_seconds, int)
+            or lease_seconds <= 0
+        ):
+            raise ValueError("lease_seconds must be a positive integer.")
+
+        queued_without_lease = (
+            (Analysis.status == "queued")
+            & Analysis.lease_token.is_(None)
+            & Analysis.lease_expires_at.is_(None)
+        )
+
+        running_with_expired_lease = (
+            (Analysis.status == "running")
+            & Analysis.lease_token.is_not(None)
+            & Analysis.lease_expires_at.is_not(None)
+            & (Analysis.lease_expires_at <= func.now())
+        )
+
+        statement = (
+            update(Analysis)
+            .where(Analysis.id == analysis_id)
+            .where(queued_without_lease | running_with_expired_lease)
+            .values(
+                status="running",
+                lease_token=lease_token,
+                lease_expires_at=(
+                    func.now() + func.make_interval(0, 0, 0, 0, 0, 0, lease_seconds)
+                ),
+                started_at=func.coalesce(Analysis.started_at, func.now()),
+                completed_at=None,
+            )
+            .returning(Analysis)
+        )
+
+        result = await self._session.execute(statement)
+
+        return result.scalar_one_or_none()
+
+    async def renew_lease(
+        self,
+        analysis_id: UUID,
+        *,
+        lease_token: UUID,
+        lease_seconds: int,
+    ) -> Analysis | None:
+        """Extend an active analysis lease owned by the supplied token."""
+
+        if not isinstance(analysis_id, UUID):
+            raise ValueError("analysis_id must be a UUID.")
+
+        if not isinstance(lease_token, UUID):
+            raise ValueError("lease_token must be a UUID.")
+
+        if (
+            isinstance(lease_seconds, bool)
+            or not isinstance(lease_seconds, int)
+            or lease_seconds <= 0
+        ):
+            raise ValueError("lease_seconds must be a positive integer.")
+
+        statement = (
+            update(Analysis)
+            .where(
+                Analysis.id == analysis_id,
+                Analysis.status == "running",
+                Analysis.lease_token == lease_token,
+                Analysis.lease_expires_at.is_not(None),
+                Analysis.lease_expires_at > func.now(),
+            )
+            .values(
+                lease_expires_at=(
+                    func.now() + func.make_interval(0, 0, 0, 0, 0, 0, lease_seconds)
+                ),
+            )
+            .returning(Analysis)
+        )
+
+        result = await self._session.execute(statement)
+
+        return result.scalar_one_or_none()
+
+    async def fail_expired_lease(
+        self,
+        analysis_id: UUID,
+    ) -> Analysis | None:
+        """Mark an analysis failed only when its execution lease has expired."""
+
+        if not isinstance(analysis_id, UUID):
+            raise ValueError("analysis_id must be a UUID.")
+
+        database_now = func.clock_timestamp()
+
+        statement = (
+            update(Analysis)
+            .where(
+                Analysis.id == analysis_id,
+                Analysis.status == "running",
+                Analysis.lease_token.is_not(None),
+                Analysis.lease_expires_at.is_not(None),
+                Analysis.lease_expires_at <= database_now,
+                Analysis.started_at.is_not(None),
+            )
+            .values(
+                status="failed",
+                completed_at=func.greatest(
+                    database_now,
+                    Analysis.started_at,
+                ),
+                lease_token=None,
+                lease_expires_at=None,
+            )
+            .returning(Analysis)
+        )
+
+        result = await self._session.execute(statement)
+
+        return result.scalar_one_or_none()
+
+    async def complete_owned(
+        self,
+        analysis_id: UUID,
+        *,
+        lease_token: UUID,
+        status: Literal["succeeded", "partial"],
+        completed_at: datetime,
+        files_analyzed: int,
+        ai_review_summary: str | None,
+        prepared_review_comments: list[dict[str, object]] | None = None,
+        ai_execution_telemetry: dict[str, object] | None,
+        repository_context: dict[str, object] | None = None,
+        files_with_unavailable_mapping: list[str] | None = None,
+    ) -> Analysis | None:
+        """Complete an analysis only while the supplied lease is active."""
+
+        if not isinstance(analysis_id, UUID):
+            raise ValueError("analysis_id must be a UUID.")
+
+        if not isinstance(lease_token, UUID):
+            raise ValueError("lease_token must be a UUID.")
+
+        if status not in {"succeeded", "partial"}:
+            raise ValueError("Completion status must be succeeded or partial.")
+
+        if files_analyzed < 0:
+            raise ValueError("files_analyzed cannot be negative.")
+
+        statement = (
+            update(Analysis)
+            .where(
+                Analysis.id == analysis_id,
+                Analysis.status == "running",
+                Analysis.lease_token == lease_token,
+                Analysis.lease_expires_at.is_not(None),
+                Analysis.lease_expires_at > func.now(),
+                Analysis.started_at.is_not(None),
+                Analysis.started_at <= completed_at,
+            )
+            .values(
+                status=status,
+                completed_at=completed_at,
+                files_analyzed=files_analyzed,
+                ai_review_summary=ai_review_summary,
+                ai_execution_telemetry=ai_execution_telemetry,
+                prepared_review_comments=prepared_review_comments,
+                lease_token=None,
+                lease_expires_at=None,
+            )
+        )
+
+        if files_with_unavailable_mapping is not None:
+            statement = statement.values(
+                files_with_unavailable_mapping=files_with_unavailable_mapping
+            )
+
+        if repository_context is not None:
+            statement = statement.values(repository_context=repository_context)
+
+        result = await self._session.execute(statement.returning(Analysis))
+
+        return result.scalar_one_or_none()
+
+    async def terminate_owned(
+        self,
+        analysis_id: UUID,
+        *,
+        lease_token: UUID,
+        status: Literal["failed", "cancelled"],
+        completed_at: datetime,
+    ) -> Analysis | None:
+        """Terminate an analysis only while the supplied lease is active."""
+
+        if not isinstance(analysis_id, UUID):
+            raise ValueError("analysis_id must be a UUID.")
+
+        if not isinstance(lease_token, UUID):
+            raise ValueError("lease_token must be a UUID.")
+
+        if status not in {"failed", "cancelled"}:
+            raise ValueError("Termination status must be failed or cancelled.")
+
+        statement = (
+            update(Analysis)
+            .where(
+                Analysis.id == analysis_id,
+                Analysis.status == "running",
+                Analysis.lease_token == lease_token,
+                Analysis.lease_expires_at.is_not(None),
+                Analysis.lease_expires_at > func.now(),
+                Analysis.started_at.is_not(None),
+                Analysis.started_at <= completed_at,
+            )
+            .values(
+                status=status,
+                completed_at=completed_at,
+                lease_token=None,
+                lease_expires_at=None,
+            )
+            .returning(Analysis)
+        )
+
+        result = await self._session.execute(statement)
+
+        return result.scalar_one_or_none()
+
     async def mark_running(
         self,
         analysis_id: UUID,
@@ -144,7 +385,9 @@ class AnalysisRepository:
         completed_at: datetime,
         files_analyzed: int,
         ai_review_summary: str | None,
+        prepared_review_comments: list[dict[str, object]] | None = None,
         ai_execution_telemetry: dict[str, object] | None,
+        repository_context: dict[str, object] | None = None,
         files_with_unavailable_mapping: list[str] | None = None,
     ) -> Analysis | None:
         """Complete a running analysis successfully or partially."""
@@ -180,6 +423,9 @@ class AnalysisRepository:
 
         analysis.ai_review_summary = ai_review_summary
         analysis.ai_execution_telemetry = ai_execution_telemetry
+        analysis.prepared_review_comments = prepared_review_comments
+        if repository_context is not None:
+            analysis.repository_context = repository_context
 
         await self._session.flush()
 

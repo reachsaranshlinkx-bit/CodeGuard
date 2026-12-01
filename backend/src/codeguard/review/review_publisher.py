@@ -75,6 +75,18 @@ class ReviewPublisher:
             analysis,
         )
 
+        return await self.publish_prepared(
+            report=report,
+            comments=comments,
+        )
+
+    async def publish_prepared(
+        self,
+        report: ReviewReport,
+        comments: tuple[InlineReviewComment, ...],
+    ) -> ReviewPublishResult:
+        """Publish a review using previously prepared inline comments."""
+
         review_body = self._build_review_body(report)
 
         if not comments:

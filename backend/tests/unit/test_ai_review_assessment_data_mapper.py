@@ -10,7 +10,10 @@ from codeguard.ai.evidence_matching import (
     EvidenceMatchStatus,
 )
 from codeguard.ai.evidence_validation import EvidenceLocationReason
-from codeguard.db.mappers import map_ai_review_assessments
+from codeguard.db.mappers import (
+    map_ai_review_assessments,
+    map_persisted_ai_review_assessments,
+)
 from codeguard.db.models import AIReviewAssessment
 
 
@@ -47,6 +50,95 @@ def make_assessment(
 
 def test_map_ai_review_assessments_returns_empty_list_for_empty_input() -> None:
     assert map_ai_review_assessments(uuid4(), ()) == []
+
+
+def test_map_persisted_ai_review_assessments_returns_empty_tuple() -> None:
+    assert map_persisted_ai_review_assessments(()) == ()
+
+
+def test_map_persisted_ai_review_assessments_preserves_all_fields() -> None:
+    original = (
+        make_assessment(
+            title="Matched candidate",
+            status=EvidenceMatchStatus.MATCHED,
+            reason=EvidenceMatchReason.EXACT_MATCH,
+            location_reason=EvidenceLocationReason.LOCATION_VALID,
+        ),
+        make_assessment(
+            title="Mismatched candidate",
+            status=EvidenceMatchStatus.MISMATCHED,
+            reason=EvidenceMatchReason.CONTENT_MISMATCH,
+            location_reason=None,
+        ),
+        make_assessment(
+            title="Unverifiable candidate",
+            status=EvidenceMatchStatus.UNVERIFIABLE,
+            reason=EvidenceMatchReason.LOCATION_UNVERIFIABLE,
+            location_reason=EvidenceLocationReason.COMMIT_MISMATCH,
+        ),
+    )
+
+    persisted = map_ai_review_assessments(uuid4(), original)
+
+    result = map_persisted_ai_review_assessments(tuple(reversed(persisted)))
+
+    assert len(result) == 3
+
+    for restored, expected in zip(result, original, strict=True):
+        assert restored.candidate == expected.candidate
+        assert restored.evidence_match == expected.evidence_match
+
+    assert [item.candidate.title for item in result] == [
+        "Matched candidate",
+        "Mismatched candidate",
+        "Unverifiable candidate",
+    ]
+
+
+def test_map_persisted_ai_review_assessments_rejects_duplicate_indices() -> None:
+    assessments = (
+        make_assessment(
+            title="First candidate",
+            status=EvidenceMatchStatus.MATCHED,
+            reason=EvidenceMatchReason.EXACT_MATCH,
+            location_reason=EvidenceLocationReason.LOCATION_VALID,
+        ),
+        make_assessment(
+            title="Second candidate",
+            status=EvidenceMatchStatus.MATCHED,
+            reason=EvidenceMatchReason.EXACT_MATCH,
+            location_reason=EvidenceLocationReason.LOCATION_VALID,
+        ),
+    )
+
+    persisted = map_ai_review_assessments(uuid4(), assessments)
+    persisted[1].candidate_index = 0
+
+    with pytest.raises(ValueError, match="Duplicate"):
+        map_persisted_ai_review_assessments(persisted)
+
+
+def test_map_persisted_ai_review_assessments_rejects_missing_indices() -> None:
+    assessments = (
+        make_assessment(
+            title="First candidate",
+            status=EvidenceMatchStatus.MATCHED,
+            reason=EvidenceMatchReason.EXACT_MATCH,
+            location_reason=EvidenceLocationReason.LOCATION_VALID,
+        ),
+        make_assessment(
+            title="Second candidate",
+            status=EvidenceMatchStatus.MATCHED,
+            reason=EvidenceMatchReason.EXACT_MATCH,
+            location_reason=EvidenceLocationReason.LOCATION_VALID,
+        ),
+    )
+
+    persisted = map_ai_review_assessments(uuid4(), assessments)
+    persisted[1].candidate_index = 2
+
+    with pytest.raises(ValueError, match="contiguous"):
+        map_persisted_ai_review_assessments(persisted)
 
 
 def test_map_ai_review_assessments_preserves_order_and_maps_fields() -> None:

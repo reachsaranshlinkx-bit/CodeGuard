@@ -107,7 +107,11 @@ def test_database_initializes_and_disposes_with_either_worker_state(
     assert app.state.database_session_factory is None
 
 
-def test_database_is_unavailable_without_a_configured_url(tmp_path: Path) -> None:
+def test_database_is_unavailable_without_a_configured_url(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CODEGUARD_DATABASE_URL", raising=False)
     app = main.create_app(
         settings=Settings(
             _env_file=None,

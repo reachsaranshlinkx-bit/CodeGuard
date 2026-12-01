@@ -1,6 +1,8 @@
 from dataclasses import replace
+from uuid import uuid4
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
@@ -13,7 +15,7 @@ from codeguard.ai.evidence_matching import (
 )
 from codeguard.analyzers.python_ast import PythonAnalysisResult
 from codeguard.analyzers.python_risk import RiskFinding
-from codeguard.api.dependencies import get_pull_request_analyzer
+from codeguard.api.dependencies import get_review_workflow_service
 from codeguard.context.symbols import (
     RepositoryFileFailure,
     RepositorySymbolIndex,
@@ -21,10 +23,12 @@ from codeguard.context.symbols import (
 from codeguard.core.config import Settings
 from codeguard.github.exceptions import GitHubNotFoundError
 from codeguard.main import create_app
+from codeguard.review.report_builder import build_review_report
 from codeguard.services.pull_request_analyzer import (
     FileAnalysisResult,
     PullRequestAnalysisResult,
 )
+from codeguard.services.review_workflow import ReviewWorkflowResult
 
 API_PAYLOAD = {
     "owner": "octocat",
@@ -101,8 +105,8 @@ def make_ai_execution_result(
     )
 
 
-class FakePullRequestAnalyzer:
-    """Fake analyzer for API integration tests."""
+class FakeReviewWorkflowService:
+    """Fake database-backed review workflow for API integration tests."""
 
     def __init__(
         self,
@@ -113,38 +117,47 @@ class FakePullRequestAnalyzer:
         self.analysis = analysis
         self.calls: list[tuple[str, str, int]] = []
 
-    async def analyze(
+    async def execute(
         self,
+        *,
         owner: str,
         repo: str,
         pull_number: int,
-    ) -> PullRequestAnalysisResult:
+    ) -> ReviewWorkflowResult:
         self.calls.append((owner, repo, pull_number))
 
         if self.error is not None:
             raise self.error
 
-        return self.analysis or make_analysis()
+        analysis = self.analysis or make_analysis()
+
+        return ReviewWorkflowResult(
+            repository_id=uuid4(),
+            pull_request_id=uuid4(),
+            analysis_id=uuid4(),
+            analysis=analysis,
+            report=build_review_report(analysis),
+        )
 
 
 def create_test_client(
-    analyzer: FakePullRequestAnalyzer,
-) -> tuple[TestClient, object]:
+    workflow_service: FakeReviewWorkflowService,
+) -> tuple[TestClient, FastAPI]:
     app = create_app(
-        settings=Settings(
+        settings=Settings(  # type: ignore[call-arg]
             _env_file=None,
             api_key=SecretStr(API_KEY),
         )
     )
 
-    app.dependency_overrides[get_pull_request_analyzer] = lambda: analyzer
+    app.dependency_overrides[get_review_workflow_service] = lambda: workflow_service
 
     return TestClient(app), app
 
 
 def test_review_endpoint_returns_structured_report() -> None:
-    analyzer = FakePullRequestAnalyzer()
-    client, app = create_test_client(analyzer)
+    workflow_service = FakeReviewWorkflowService()
+    client, app = create_test_client(workflow_service)
 
     try:
         with client:
@@ -174,7 +187,7 @@ def test_review_endpoint_returns_structured_report() -> None:
         assert finding["line_number"] == 2
         assert finding["cwe"] == "CWE-95"
 
-        assert analyzer.calls == [("octocat", "CodeGuard", 42)]
+        assert workflow_service.calls == [("octocat", "CodeGuard", 42)]
     finally:
         app.dependency_overrides.clear()
 
@@ -208,8 +221,8 @@ def test_review_endpoint_returns_ai_summary_and_assessments_separately() -> None
             assessments=(assessment,),
         ),
     )
-    analyzer = FakePullRequestAnalyzer(analysis=analysis)
-    client, app = create_test_client(analyzer)
+    workflow_service = FakeReviewWorkflowService(analysis=analysis)
+    client, app = create_test_client(workflow_service)
 
     try:
         with client:
@@ -250,8 +263,8 @@ def test_review_endpoint_serializes_empty_ai_assessments() -> None:
             summary="No additional potential issues were identified.",
         ),
     )
-    analyzer = FakePullRequestAnalyzer(analysis=analysis)
-    client, app = create_test_client(analyzer)
+    workflow_service = FakeReviewWorkflowService(analysis=analysis)
+    client, app = create_test_client(workflow_service)
 
     try:
         with client:
@@ -290,8 +303,8 @@ def test_review_endpoint_serializes_empty_ai_assessments() -> None:
 def test_review_endpoint_rejects_invalid_requests(
     payload: dict,
 ) -> None:
-    analyzer = FakePullRequestAnalyzer()
-    client, app = create_test_client(analyzer)
+    workflow_service = FakeReviewWorkflowService()
+    client, app = create_test_client(workflow_service)
 
     try:
         with client:
@@ -302,20 +315,20 @@ def test_review_endpoint_rejects_invalid_requests(
             )
 
         assert response.status_code == 422
-        assert analyzer.calls == []
+        assert workflow_service.calls == []
     finally:
         app.dependency_overrides.clear()
 
 
 def test_review_endpoint_maps_github_not_found_to_404() -> None:
-    analyzer = FakePullRequestAnalyzer(
+    workflow_service = FakeReviewWorkflowService(
         error=GitHubNotFoundError(
             "Pull request not found",
             status_code=404,
         )
     )
 
-    client, app = create_test_client(analyzer)
+    client, app = create_test_client(workflow_service)
 
     try:
         with client:
@@ -347,11 +360,11 @@ def test_review_endpoint_exposes_incomplete_repository_context() -> None:
         failures=(failure,),
     )
 
-    analyzer = FakePullRequestAnalyzer(
+    workflow_service = FakeReviewWorkflowService(
         analysis=make_analysis(repository_context=context),
     )
 
-    client, app = create_test_client(analyzer)
+    client, app = create_test_client(workflow_service)
 
     try:
         with client:

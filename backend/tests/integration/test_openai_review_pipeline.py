@@ -6,6 +6,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -258,6 +259,48 @@ class OpenAIReviewHarness:
     requests: list[httpx.Request]
 
 
+class AnalyzerWorkflowAdapter:
+    """Adapt the existing analyzer for isolated webhook pipeline tests."""
+
+    def __init__(self, analyzer: PullRequestAnalyzer) -> None:
+        self._analyzer = analyzer
+
+    async def execute(
+        self,
+        *,
+        owner: str,
+        repo: str,
+        pull_number: int,
+        delivery_id: str | None = None,
+    ) -> SimpleNamespace:
+        analysis = await self._analyzer.analyze(
+            owner,
+            repo,
+            pull_number,
+        )
+
+        report = build_review_report(analysis)
+
+        return SimpleNamespace(
+            analysis=analysis,
+            report=report,
+        )
+
+
+class FakePersistedReviewRecoveryService:
+    """Simulate a delivery that has no previously completed review."""
+
+    async def recover(
+        self,
+        *,
+        delivery_id: str,
+        owner: str,
+        repo: str,
+        pull_number: int,
+    ) -> None:
+        return None
+
+
 def make_harness(
     database_path: Path,
     *,
@@ -300,10 +343,15 @@ def make_harness(
         repository_context_builder=RepositoryContextBuilder(github_client),
         ai_execution_coordinator=coordinator,
     )
+    workflow_service = AnalyzerWorkflowAdapter(analyzer)
+
+    recovery_service = FakePersistedReviewRecoveryService()
+
     processor = WebhookReviewProcessor(
-        analyzer=analyzer,
+        workflow_service=workflow_service,
         github_client=github_client,
         publishing_enabled=False,
+        recovery_service=recovery_service,
     )
     return OpenAIReviewHarness(
         provider=provider,

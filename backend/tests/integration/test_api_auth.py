@@ -5,7 +5,7 @@ from typing import Any
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
-from codeguard.api.dependencies import get_pull_request_analyzer
+from codeguard.api.dependencies import get_review_workflow_service
 from codeguard.core.config import Settings
 from codeguard.github.exceptions import GitHubNotFoundError
 from codeguard.main import create_app
@@ -21,12 +21,12 @@ API_PAYLOAD = {
 
 
 class AnalyzerProbe:
-    """Track whether an authenticated request reaches analysis."""
+    """Track whether an authenticated request reaches the review workflow."""
 
     def __init__(self) -> None:
         self.calls = 0
 
-    async def analyze(
+    async def execute(
         self,
         owner: str,
         repo: str,
@@ -55,7 +55,7 @@ def create_test_client(
     analyzer = AnalyzerProbe()
     app = create_app(settings=settings)
 
-    app.dependency_overrides[get_pull_request_analyzer] = lambda: analyzer
+    app.dependency_overrides[get_review_workflow_service] = lambda: analyzer
 
     return TestClient(app), analyzer, app
 

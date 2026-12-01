@@ -1,10 +1,11 @@
+import asyncio
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from codeguard.ai.contracts import AIFindingCandidate
 from codeguard.ai.engine import AIReviewFindingAssessment
@@ -388,6 +389,292 @@ async def test_pull_request_repository_enforces_repository_foreign_key(
             base_sha=_new_sha(),
         )
     await postgres_session.rollback()
+
+
+async def test_analysis_repository_claims_queued_analysis(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    lease_token = uuid4()
+
+    claimed = await AnalysisRepository(postgres_session).claim_for_execution(
+        analysis.id,
+        lease_token=lease_token,
+        lease_seconds=300,
+    )
+
+    assert claimed is not None
+    assert claimed.id == analysis.id
+    assert claimed.status == "running"
+    assert claimed.lease_token == lease_token
+    assert claimed.lease_expires_at is not None
+    assert claimed.started_at is not None
+    assert claimed.completed_at is None
+
+    lease_is_active = await postgres_session.scalar(
+        select(Analysis.lease_expires_at > func.now()).where(Analysis.id == analysis.id)
+    )
+    assert lease_is_active is True
+
+
+async def test_analysis_repository_rejects_claim_with_active_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    repository = AnalysisRepository(postgres_session)
+    first_token = uuid4()
+    second_token = uuid4()
+
+    first_claim = await repository.claim_for_execution(
+        analysis.id,
+        lease_token=first_token,
+        lease_seconds=300,
+    )
+
+    assert first_claim is not None
+    assert first_claim.lease_token == first_token
+
+    second_claim = await repository.claim_for_execution(
+        analysis.id,
+        lease_token=second_token,
+        lease_seconds=300,
+    )
+
+    assert second_claim is None
+
+    persisted = await postgres_session.get(Analysis, analysis.id)
+    assert persisted is not None
+    assert persisted.lease_token == first_token
+
+
+async def test_analysis_repository_reclaims_expired_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    old_token = uuid4()
+    new_token = uuid4()
+
+    analysis.status = "running"
+    analysis.started_at = datetime(2000, 1, 1, tzinfo=UTC)
+    analysis.lease_token = old_token
+    analysis.lease_expires_at = datetime(2000, 1, 1, tzinfo=UTC)
+
+    await postgres_session.flush()
+
+    claimed = await AnalysisRepository(postgres_session).claim_for_execution(
+        analysis.id,
+        lease_token=new_token,
+        lease_seconds=300,
+    )
+
+    assert claimed is not None
+    assert claimed.status == "running"
+    assert claimed.lease_token == new_token
+    assert claimed.lease_token != old_token
+    assert claimed.lease_expires_at is not None
+
+
+async def test_analysis_repository_fails_expired_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+
+    analysis.lease_expires_at = datetime(2000, 1, 1, tzinfo=UTC)
+
+    await postgres_session.flush()
+
+    result = await AnalysisRepository(postgres_session).fail_expired_lease(analysis.id)
+
+    assert result is not None
+    assert result.status == "failed"
+    assert result.completed_at is not None
+    assert result.lease_token is None
+    assert result.lease_expires_at is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "failed"
+    assert analysis.completed_at is not None
+    assert analysis.started_at is not None
+    assert analysis.completed_at >= analysis.started_at
+    assert analysis.lease_token is None
+    assert analysis.lease_expires_at is None
+
+
+async def test_analysis_repository_does_not_fail_active_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+
+    result = await AnalysisRepository(postgres_session).fail_expired_lease(analysis.id)
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
+    assert analysis.lease_expires_at is not None
+
+
+async def test_analysis_repository_renews_active_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    lease_token = uuid4()
+    repository = AnalysisRepository(postgres_session)
+
+    claimed = await repository.claim_for_execution(
+        analysis.id,
+        lease_token=lease_token,
+        lease_seconds=300,
+    )
+
+    assert claimed is not None
+    assert claimed.lease_expires_at is not None
+
+    original_expiry = claimed.lease_expires_at
+
+    renewed = await repository.renew_lease(
+        analysis.id,
+        lease_token=lease_token,
+        lease_seconds=600,
+    )
+
+    assert renewed is not None
+    assert renewed.status == "running"
+    assert renewed.lease_token == lease_token
+    assert renewed.lease_expires_at is not None
+    assert renewed.lease_expires_at > original_expiry
+
+    lease_is_active = await postgres_session.scalar(
+        select(Analysis.lease_expires_at > func.now()).where(Analysis.id == analysis.id)
+    )
+    assert lease_is_active is True
+
+
+async def test_analysis_repository_rejects_renewal_with_wrong_token(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    owner_token = uuid4()
+    repository = AnalysisRepository(postgres_session)
+
+    claimed = await repository.claim_for_execution(
+        analysis.id,
+        lease_token=owner_token,
+        lease_seconds=300,
+    )
+
+    assert claimed is not None
+    original_expiry = claimed.lease_expires_at
+
+    renewed = await repository.renew_lease(
+        analysis.id,
+        lease_token=uuid4(),
+        lease_seconds=600,
+    )
+
+    assert renewed is None
+
+    persisted = await postgres_session.get(Analysis, analysis.id)
+
+    assert persisted is not None
+    assert persisted.lease_token == owner_token
+    assert persisted.lease_expires_at == original_expiry
+
+
+async def test_analysis_repository_rejects_renewal_of_expired_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    lease_token = uuid4()
+    expired_at = datetime(2000, 1, 1, tzinfo=UTC)
+
+    analysis.status = "running"
+    analysis.started_at = expired_at
+    analysis.lease_token = lease_token
+    analysis.lease_expires_at = expired_at
+
+    await postgres_session.flush()
+
+    renewed = await AnalysisRepository(postgres_session).renew_lease(
+        analysis.id,
+        lease_token=lease_token,
+        lease_seconds=300,
+    )
+
+    assert renewed is None
+
+    persisted = await postgres_session.get(Analysis, analysis.id)
+
+    assert persisted is not None
+    assert persisted.lease_token == lease_token
+    assert persisted.lease_expires_at == expired_at
+
+
+async def test_analysis_repository_rejects_renewal_without_running_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    repository = AnalysisRepository(postgres_session)
+
+    queued_result = await repository.renew_lease(
+        analysis.id,
+        lease_token=uuid4(),
+        lease_seconds=300,
+    )
+
+    missing_result = await repository.renew_lease(
+        uuid4(),
+        lease_token=uuid4(),
+        lease_seconds=300,
+    )
+
+    assert queued_result is None
+    assert missing_result is None
 
 
 async def test_analysis_repository_persists_lifecycle_and_historical_queries(
@@ -898,3 +1185,374 @@ async def test_analysis_repository_stores_missing_json_context_as_sql_null(
     )
 
     assert repository_context_is_null is True
+
+
+@pytest.mark.parametrize(
+    ("existing_token", "existing_expiry"),
+    [
+        (None, None),
+        (uuid4(), None),
+        (None, datetime(2000, 1, 1, tzinfo=UTC)),
+    ],
+)
+async def test_analysis_repository_does_not_reclaim_incomplete_lease(
+    postgres_session: AsyncSession,
+    existing_token: UUID | None,
+    existing_expiry: datetime | None,
+) -> None:
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+    analysis = await _create_analysis(postgres_session, pull_request_id)
+
+    analysis.status = "running"
+    analysis.started_at = datetime(2000, 1, 1, tzinfo=UTC)
+    analysis.lease_token = existing_token
+    analysis.lease_expires_at = existing_expiry
+
+    await postgres_session.flush()
+
+    claimed = await AnalysisRepository(postgres_session).claim_for_execution(
+        analysis.id,
+        lease_token=uuid4(),
+        lease_seconds=300,
+    )
+
+    assert claimed is None
+
+
+async def test_analysis_repository_allows_only_one_concurrent_claim(
+    postgres_engine: AsyncEngine,
+) -> None:
+    session_factory = async_sessionmaker(
+        postgres_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    start_barrier = asyncio.Barrier(2)
+
+    repository_id: UUID | None = None
+    pull_request_id: UUID | None = None
+    analysis_id: UUID | None = None
+
+    try:
+        async with session_factory.begin() as setup_session:
+            repository_id = await _create_repository(setup_session)
+            pull_request_id = await _create_pull_request(
+                setup_session,
+                repository_id,
+            )
+            analysis = await _create_analysis(
+                setup_session,
+                pull_request_id,
+            )
+            analysis_id = analysis.id
+
+        tokens = [uuid4(), uuid4()]
+
+        async def attempt_claim(token: UUID) -> Analysis | None:
+            async with session_factory.begin() as session:
+                await start_barrier.wait()
+
+                return await AnalysisRepository(session).claim_for_execution(
+                    analysis_id,
+                    lease_token=token,
+                    lease_seconds=300,
+                )
+
+        results = await asyncio.gather(
+            attempt_claim(tokens[0]),
+            attempt_claim(tokens[1]),
+        )
+
+        successful_claims = [result for result in results if result is not None]
+
+        assert len(successful_claims) == 1
+        assert successful_claims[0].lease_token in tokens
+
+        async with session_factory() as verify_session:
+            persisted = await verify_session.get(Analysis, analysis_id)
+
+            assert persisted is not None
+            assert persisted.status == "running"
+            assert persisted.lease_token == successful_claims[0].lease_token
+
+    finally:
+        if analysis_id is not None:
+            async with session_factory.begin() as cleanup_session:
+                await cleanup_session.execute(
+                    text("DELETE FROM analyses WHERE id = :record_id"),
+                    {"record_id": analysis_id},
+                )
+                await cleanup_session.execute(
+                    text("DELETE FROM pull_requests WHERE id = :record_id"),
+                    {"record_id": pull_request_id},
+                )
+                await cleanup_session.execute(
+                    text("DELETE FROM repositories WHERE id = :record_id"),
+                    {"record_id": repository_id},
+                )
+
+
+async def _create_claimed_analysis(
+    session: AsyncSession,
+) -> tuple[Analysis, UUID]:
+    repository_id = await _create_repository(session)
+    pull_request_id = await _create_pull_request(session, repository_id)
+    analysis = await _create_analysis(session, pull_request_id)
+
+    lease_token = uuid4()
+
+    claimed = await AnalysisRepository(session).claim_for_execution(
+        analysis.id,
+        lease_token=lease_token,
+        lease_seconds=300,
+    )
+
+    assert claimed is not None
+    assert claimed.started_at is not None
+
+    return claimed, lease_token
+
+
+async def test_analysis_repository_completes_owned_analysis(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    completed_at = analysis.started_at + timedelta(minutes=1)
+    comments = [
+        {
+            "path": "src/auth.py",
+            "line": 12,
+            "side": "RIGHT",
+            "body": "Potential security issue.",
+        }
+    ]
+    repository_context = {"commit_sha": "a" * 40}
+
+    completed = await AnalysisRepository(postgres_session).complete_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="succeeded",
+        completed_at=completed_at,
+        files_analyzed=6,
+        ai_review_summary="Review completed.",
+        prepared_review_comments=comments,
+        ai_execution_telemetry={"tokens": 1200},
+        repository_context=repository_context,
+        files_with_unavailable_mapping=["large.bin"],
+    )
+
+    assert completed is not None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "succeeded"
+    assert analysis.completed_at == completed_at
+    assert analysis.files_analyzed == 6
+    assert analysis.ai_review_summary == "Review completed."
+    assert analysis.prepared_review_comments == comments
+    assert analysis.ai_execution_telemetry == {"tokens": 1200}
+    assert analysis.repository_context == repository_context
+    assert analysis.files_with_unavailable_mapping == ["large.bin"]
+    assert analysis.lease_token is None
+    assert analysis.lease_expires_at is None
+
+
+async def test_analysis_repository_rejects_completion_with_wrong_token(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    result = await AnalysisRepository(postgres_session).complete_owned(
+        analysis.id,
+        lease_token=uuid4(),
+        status="succeeded",
+        completed_at=analysis.started_at + timedelta(minutes=1),
+        files_analyzed=5,
+        ai_review_summary=None,
+        ai_execution_telemetry=None,
+    )
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
+    assert analysis.lease_expires_at is not None
+
+
+async def test_analysis_repository_rejects_completion_with_expired_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+
+    analysis.lease_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await postgres_session.flush()
+
+    result = await AnalysisRepository(postgres_session).complete_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="succeeded",
+        completed_at=datetime.now(UTC),
+        files_analyzed=5,
+        ai_review_summary=None,
+        ai_execution_telemetry=None,
+    )
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
+    assert analysis.lease_expires_at is not None
+    assert analysis.lease_expires_at <= datetime.now(UTC)
+
+
+async def test_analysis_repository_rejects_completion_before_started_at(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    result = await AnalysisRepository(postgres_session).complete_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="succeeded",
+        completed_at=analysis.started_at - timedelta(seconds=1),
+        files_analyzed=5,
+        ai_review_summary=None,
+        ai_execution_telemetry=None,
+    )
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
+
+
+async def test_analysis_repository_terminates_owned_analysis_as_failed(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    completed_at = analysis.started_at + timedelta(minutes=1)
+
+    result = await AnalysisRepository(postgres_session).terminate_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="failed",
+        completed_at=completed_at,
+    )
+
+    assert result is not None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "failed"
+    assert analysis.completed_at == completed_at
+    assert analysis.lease_token is None
+    assert analysis.lease_expires_at is None
+
+
+async def test_analysis_repository_terminates_owned_analysis_as_cancelled(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    completed_at = analysis.started_at + timedelta(minutes=1)
+
+    result = await AnalysisRepository(postgres_session).terminate_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="cancelled",
+        completed_at=completed_at,
+    )
+
+    assert result is not None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "cancelled"
+    assert analysis.completed_at == completed_at
+    assert analysis.lease_token is None
+    assert analysis.lease_expires_at is None
+
+
+async def test_analysis_repository_rejects_termination_with_wrong_token(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    result = await AnalysisRepository(postgres_session).terminate_owned(
+        analysis.id,
+        lease_token=uuid4(),
+        status="failed",
+        completed_at=analysis.started_at + timedelta(minutes=1),
+    )
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
+    assert analysis.lease_expires_at is not None
+
+
+async def test_analysis_repository_rejects_termination_with_expired_lease(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+
+    analysis.lease_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+    await postgres_session.flush()
+
+    result = await AnalysisRepository(postgres_session).terminate_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="cancelled",
+        completed_at=datetime.now(UTC),
+    )
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
+    assert analysis.lease_expires_at is not None
+
+
+async def test_analysis_repository_rejects_termination_before_started_at(
+    postgres_session: AsyncSession,
+) -> None:
+    analysis, lease_token = await _create_claimed_analysis(postgres_session)
+    assert analysis.started_at is not None
+
+    result = await AnalysisRepository(postgres_session).terminate_owned(
+        analysis.id,
+        lease_token=lease_token,
+        status="cancelled",
+        completed_at=analysis.started_at - timedelta(seconds=1),
+    )
+
+    assert result is None
+
+    await postgres_session.refresh(analysis)
+
+    assert analysis.status == "running"
+    assert analysis.lease_token == lease_token
