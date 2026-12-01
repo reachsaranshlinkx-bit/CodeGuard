@@ -1297,6 +1297,133 @@ async def test_analysis_repository_allows_only_one_concurrent_claim(
                 )
 
 
+async def test_analysis_repository_allows_only_one_concurrent_reclaim_of_expired_lease(
+    postgres_engine: AsyncEngine,
+) -> None:
+    """Only one worker can reclaim the same expired analysis lease."""
+
+    session_factory = async_sessionmaker(
+        postgres_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+    )
+
+    start_barrier = asyncio.Barrier(2)
+
+    repository_id: UUID | None = None
+    pull_request_id: UUID | None = None
+    analysis_id: UUID | None = None
+
+    expired_token = uuid4()
+
+    try:
+        # Create an analysis and commit an already-expired running lease.
+        async with session_factory.begin() as setup_session:
+            repository_id = await _create_repository(setup_session)
+
+            pull_request_id = await _create_pull_request(
+                setup_session,
+                repository_id,
+            )
+
+            analysis = await _create_analysis(
+                setup_session,
+                pull_request_id,
+            )
+
+            analysis_id = analysis.id
+
+            analysis.status = "running"
+            analysis.started_at = datetime.now(UTC) - timedelta(minutes=10)
+            analysis.completed_at = None
+            analysis.lease_token = expired_token
+            analysis.lease_expires_at = datetime(2000, 1, 1, tzinfo=UTC)
+
+        tokens = [uuid4(), uuid4()]
+        backend_pids: list[int] = []
+
+        async def attempt_reclaim(token: UUID) -> Analysis | None:
+            async with session_factory.begin() as session:
+                backend_pid = await session.scalar(text("SELECT pg_backend_pid()"))
+
+                assert isinstance(backend_pid, int)
+                backend_pids.append(backend_pid)
+
+                # Both workers start their claim attempt together.
+                await start_barrier.wait()
+
+                return await AnalysisRepository(session).claim_for_execution(
+                    analysis_id,
+                    lease_token=token,
+                    lease_seconds=300,
+                )
+
+        results = await asyncio.wait_for(
+            asyncio.gather(
+                attempt_reclaim(tokens[0]),
+                attempt_reclaim(tokens[1]),
+            ),
+            timeout=15,
+        )
+
+        successful_claims = [result for result in results if result is not None]
+
+        # Verify two genuinely independent PostgreSQL connections.
+        assert len(set(backend_pids)) == 2
+
+        # Exactly one worker must own the reclaimed analysis.
+        assert len(successful_claims) == 1
+
+        winning_token = successful_claims[0].lease_token
+
+        assert winning_token in tokens
+
+        # The original owner must no longer be able to renew the lease.
+        async with session_factory.begin() as stale_session:
+            stale_renewal = await AnalysisRepository(stale_session).renew_lease(
+                analysis_id,
+                lease_token=expired_token,
+                lease_seconds=300,
+            )
+
+        assert stale_renewal is None
+
+        # Verify the final state from a separate session.
+        async with session_factory() as verify_session:
+            persisted = await verify_session.get(Analysis, analysis_id)
+
+            assert persisted is not None
+            assert persisted.status == "running"
+            assert persisted.lease_token == winning_token
+            assert persisted.lease_expires_at is not None
+
+    finally:
+        # Delete only records successfully created by this test.
+        if (
+            analysis_id is not None
+            or pull_request_id is not None
+            or repository_id is not None
+        ):
+            async with session_factory.begin() as cleanup_session:
+                if analysis_id is not None:
+                    await cleanup_session.execute(
+                        text("DELETE FROM analyses WHERE id = :record_id"),
+                        {"record_id": analysis_id},
+                    )
+
+                if pull_request_id is not None:
+                    await cleanup_session.execute(
+                        text("DELETE FROM pull_requests WHERE id = :record_id"),
+                        {"record_id": pull_request_id},
+                    )
+
+                if repository_id is not None:
+                    await cleanup_session.execute(
+                        text("DELETE FROM repositories WHERE id = :record_id"),
+                        {"record_id": repository_id},
+                    )
+
+
 async def _create_claimed_analysis(
     session: AsyncSession,
 ) -> tuple[Analysis, UUID]:
