@@ -30,6 +30,22 @@ class WebhookJob:
     last_error: str | None
 
 
+@dataclass(frozen=True, slots=True)
+class WebhookQueueStats:
+    """Aggregate operational statistics for the webhook job queue."""
+
+    queued: int
+    processing: int
+    completed: int
+    failed: int
+    expired_processing: int
+
+    @property
+    def total(self) -> int:
+        """Return the total number of persisted jobs."""
+        return self.queued + self.processing + self.completed + self.failed
+
+
 class WebhookJobQueue:
     """SQLite storage for durable webhook review jobs."""
 
@@ -269,6 +285,64 @@ class WebhookJobQueue:
             return None
 
         return self._row_to_job(row)
+
+    def get_queue_stats(self) -> WebhookQueueStats:
+        """Return aggregate job counts without modifying queue state."""
+
+        now_text = datetime.now(UTC).isoformat()
+
+        with self._connection() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    COALESCE(
+                        SUM(CASE WHEN status = 'queued' THEN 1 ELSE 0 END),
+                        0
+                    ) AS queued,
+
+                    COALESCE(
+                        SUM(CASE WHEN status = 'processing' THEN 1 ELSE 0 END),
+                        0
+                    ) AS processing,
+
+                    COALESCE(
+                        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END),
+                        0
+                    ) AS completed,
+
+                    COALESCE(
+                        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END),
+                        0
+                    ) AS failed,
+
+                    COALESCE(
+                        SUM(
+                            CASE
+                                WHEN status = 'processing'
+                                AND lease_expires_at IS NOT NULL
+                                AND lease_expires_at <= ?
+                                THEN 1
+                                ELSE 0
+                            END
+                        ),
+                        0
+                    ) AS expired_processing
+
+                FROM webhook_jobs
+                """,
+                (now_text,),
+            ).fetchone()
+
+        if row is None:
+            raise RuntimeError("Could not retrieve webhook queue statistics.")
+
+        return WebhookQueueStats(
+            queued=int(row["queued"]),
+            processing=int(row["processing"]),
+            completed=int(row["completed"]),
+            failed=int(row["failed"]),
+            expired_processing=int(row["expired_processing"]),
+        )
 
     def claim_next_job(
         self,

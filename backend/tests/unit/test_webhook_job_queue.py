@@ -628,3 +628,119 @@ def test_claim_next_job_rejects_invalid_max_attempts(
 
     with pytest.raises(ValueError, match="max_attempts"):
         queue.claim_next_job(max_attempts=0)
+
+
+def test_get_queue_stats_returns_zero_counts_for_empty_queue(
+    tmp_path: Path,
+) -> None:
+    queue = WebhookJobQueue(tmp_path / "empty_stats.sqlite3")
+
+    stats = queue.get_queue_stats()
+
+    assert stats.queued == 0
+    assert stats.processing == 0
+    assert stats.completed == 0
+    assert stats.failed == 0
+    assert stats.expired_processing == 0
+    assert stats.total == 0
+
+
+def test_get_queue_stats_counts_job_statuses_and_expired_leases(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "queue_stats.sqlite3"
+    queue = WebhookJobQueue(database_path)
+
+    # Create and claim a processing job.
+    processing_job = queue.enqueue_job(
+        delivery_id="stats-processing-001",
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=42,
+    )
+
+    claimed = queue.claim_next_job()
+    assert claimed is not None
+    assert claimed.delivery_id == processing_job.delivery_id
+
+    # Create and complete a second job.
+    completed_job = queue.enqueue_job(
+        delivery_id="stats-completed-001",
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=43,
+    )
+
+    claimed = queue.claim_next_job()
+    assert claimed is not None
+    assert claimed.delivery_id == completed_job.delivery_id
+
+    queue.complete_job(
+        completed_job.delivery_id,
+        attempt=claimed.attempts,
+    )
+
+    # Create a job that reaches its maximum attempt count.
+    failed_job = queue.enqueue_job(
+        delivery_id="stats-failed-001",
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=44,
+    )
+
+    claimed = queue.claim_next_job()
+    assert claimed is not None
+    assert claimed.delivery_id == failed_job.delivery_id
+
+    queue.fail_job(
+        failed_job.delivery_id,
+        attempt=claimed.attempts,
+        error="Expected test failure",
+        max_attempts=1,
+    )
+
+    # Leave one job queued.
+    queue.enqueue_job(
+        delivery_id="stats-queued-001",
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=45,
+    )
+
+    # Simulate an expired lease on the original processing job.
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            UPDATE webhook_jobs
+            SET lease_expires_at = ?
+            WHERE delivery_id = ?
+            """,
+            (
+                "2000-01-01T00:00:00+00:00",
+                processing_job.delivery_id,
+            ),
+        )
+
+    stats = queue.get_queue_stats()
+
+    assert stats.queued == 1
+    assert stats.processing == 1
+    assert stats.completed == 1
+    assert stats.failed == 1
+    assert stats.expired_processing == 1
+    assert stats.total == 4
+    # Reading statistics must not reclaim or modify expired jobs.
+    persisted = queue.get_job(processing_job.delivery_id)
+
+    assert persisted is not None
+    assert persisted.status == "processing"
+    assert persisted.attempts == 1
+    assert persisted.lease_expires_at == "2000-01-01T00:00:00+00:00"
