@@ -12,6 +12,7 @@ from codeguard.ai.evidence_matching import (
 )
 from codeguard.analyzers.python_ast import PythonAnalysisResult
 from codeguard.analyzers.python_risk import RiskFinding
+from codeguard.review.comment_models import InlineReviewComment
 from codeguard.review.finding_models import (
     ReviewFinding,
     ReviewReport,
@@ -839,4 +840,118 @@ async def test_ai_summary_without_eligible_comment_keeps_skip_behavior() -> None
     assert result.status == "skipped"
     assert result.comment_count == 0
     assert client.review_lookup_calls == 0
+    assert client.calls == []
+
+
+async def test_publish_prepared_sends_persisted_comments_unchanged() -> None:
+    comment = InlineReviewComment(
+        path="src/persisted.py",
+        line=27,
+        body="Previously prepared security comment.",
+    )
+    comments = (comment,)
+    client = FakeGitHubClient()
+
+    publisher = ReviewPublisher(
+        github_client=client,
+        dry_run=False,
+    )
+
+    result = await publisher.publish_prepared(
+        report=make_report(),
+        comments=comments,
+    )
+
+    assert result.status == "published"
+    assert result.comment_count == 1
+    assert result.comments == comments
+    assert client.review_lookup_calls == 1
+    assert len(client.calls) == 1
+    assert client.calls[0]["comments"] == [comment.to_github_payload()]
+
+
+async def test_publish_prepared_dry_run_never_calls_github() -> None:
+    comment = InlineReviewComment(
+        path="src/persisted.py",
+        line=27,
+        body="Previously prepared security comment.",
+    )
+    client = FakeGitHubClient()
+
+    publisher = ReviewPublisher(
+        github_client=client,
+        dry_run=True,
+    )
+
+    result = await publisher.publish_prepared(
+        report=make_report(),
+        comments=(comment,),
+    )
+
+    assert result.status == "dry_run"
+    assert result.comments == (comment,)
+    assert result.comment_count == 1
+    assert client.review_lookup_calls == 0
+    assert client.calls == []
+
+
+async def test_publish_prepared_skips_when_comments_are_empty() -> None:
+    client = FakeGitHubClient()
+
+    publisher = ReviewPublisher(
+        github_client=client,
+        dry_run=False,
+    )
+
+    result = await publisher.publish_prepared(
+        report=make_report(),
+        comments=(),
+    )
+
+    assert result.status == "skipped"
+    assert result.comment_count == 0
+    assert result.comments == ()
+    assert client.review_lookup_calls == 0
+    assert client.calls == []
+
+
+async def test_publish_prepared_skips_existing_duplicate_review() -> None:
+    comment = InlineReviewComment(
+        path="src/persisted.py",
+        line=27,
+        body="Previously prepared security comment.",
+    )
+    comments = (comment,)
+    report = make_report()
+
+    preview = await ReviewPublisher(
+        github_client=FakeGitHubClient(),
+        dry_run=True,
+    ).publish_prepared(
+        report=report,
+        comments=comments,
+    )
+
+    client = FakeGitHubClient(
+        existing_reviews=[
+            {
+                "commit_id": COMMIT_SHA,
+                "body": preview.review_body,
+            }
+        ]
+    )
+
+    publisher = ReviewPublisher(
+        github_client=client,
+        dry_run=False,
+    )
+
+    result = await publisher.publish_prepared(
+        report=report,
+        comments=comments,
+    )
+
+    assert result.status == "duplicate"
+    assert result.comments == comments
+    assert client.review_lookup_calls == 1
     assert client.calls == []

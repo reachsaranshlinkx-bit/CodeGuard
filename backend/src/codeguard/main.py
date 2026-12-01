@@ -23,7 +23,11 @@ from codeguard.core.config import Settings, get_settings
 from codeguard.core.logging_config import configure_logging
 from codeguard.db.database import create_database_engine, create_session_factory
 from codeguard.github.client import GitHubClient
+from codeguard.services.persisted_review_recovery import (
+    PersistedReviewRecoveryService,
+)
 from codeguard.services.pull_request_analyzer import PullRequestAnalyzer
+from codeguard.services.review_workflow import ReviewWorkflowService
 from codeguard.services.webhook_job_worker import WebhookJobWorker
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
@@ -101,6 +105,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 yield
                 return
 
+            session_factory = app.state.database_session_factory
+
+            if session_factory is None:
+                logger.error("webhook_worker_requires_database")
+                raise RuntimeError(
+                    "Database is required when webhook worker is enabled."
+                )
+
             token = (
                 app_settings.github_token.get_secret_value()
                 if app_settings.github_token is not None
@@ -127,8 +139,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ai_execution_coordinator=ai_execution_coordinator,
             )
 
-            processor = WebhookReviewProcessor(
+            workflow_service = ReviewWorkflowService(
+                session_factory=session_factory,
+                github_client=github_client,
                 analyzer=analyzer,
+            )
+
+            recovery_service = PersistedReviewRecoveryService(
+                session_factory=session_factory,
+            )
+
+            processor = WebhookReviewProcessor(
+                workflow_service=workflow_service,
+                recovery_service=recovery_service,
                 github_client=github_client,
                 publishing_enabled=app_settings.enable_review_publishing,
             )

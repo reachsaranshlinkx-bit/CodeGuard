@@ -155,6 +155,8 @@ class PullRequestAnalyzer:
         owner: str,
         repo: str,
         pull_number: int,
+        *,
+        pull_request: GitHubPullRequest | None = None,
     ) -> PullRequestAnalysisResult:
         """Retrieve a PR and analyze its eligible changed Python files."""
 
@@ -175,11 +177,16 @@ class PullRequestAnalyzer:
         repo = repo.strip()
 
         # Retrieve authoritative PR metadata first.
-        pull_request = await self._github_client.get_pull_request(
-            owner,
-            repo,
-            pull_number,
-        )
+        if pull_request is None:
+            pull_request = await self._github_client.get_pull_request(
+                owner,
+                repo,
+                pull_number,
+            )
+        elif pull_request.number != pull_number:
+            raise ValueError(
+                "Preloaded pull request number does not match pull_number."
+            )
 
         # Retrieve every changed file using the existing pagination client.
         changed_files = await self._github_client.get_all_pull_request_files(

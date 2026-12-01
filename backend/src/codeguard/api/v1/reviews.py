@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from codeguard.api.dependencies import (
     get_github_client,
     get_pull_request_analyzer,
+    get_review_workflow_service,
     require_api_key,
 )
 from codeguard.context.symbols import RepositorySymbolIndex
@@ -36,6 +37,7 @@ from codeguard.schemas.review import (
     SeverityCountsResponse,
 )
 from codeguard.services.pull_request_analyzer import PullRequestAnalyzer
+from codeguard.services.review_workflow import ReviewWorkflowService
 
 router = APIRouter(
     prefix="/api/v1",
@@ -77,21 +79,22 @@ def build_repository_context_response(
 )
 async def create_review(
     request: ReviewRequest,
-    analyzer: Annotated[
-        PullRequestAnalyzer,
-        Depends(get_pull_request_analyzer),
+    workflow_service: Annotated[
+        ReviewWorkflowService,
+        Depends(get_review_workflow_service),
     ],
 ) -> ReviewResponse:
     """Analyze a GitHub pull request and return a structured report."""
 
     try:
-        analysis = await analyzer.analyze(
+        workflow_result = await workflow_service.execute(
             owner=request.owner,
             repo=request.repo,
             pull_number=request.pull_number,
         )
 
-        report = build_review_report(analysis)
+        analysis = workflow_result.analysis
+        report = workflow_result.report
 
         return ReviewResponse(
             owner=report.owner,

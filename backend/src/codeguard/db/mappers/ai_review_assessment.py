@@ -1,8 +1,79 @@
 from collections.abc import Sequence
 from uuid import UUID
 
+from codeguard.ai.contracts import AIFindingCandidate
 from codeguard.ai.engine import AIReviewFindingAssessment
+from codeguard.ai.evidence_matching import (
+    EvidenceMatchReason,
+    EvidenceMatchResult,
+    EvidenceMatchStatus,
+)
+from codeguard.ai.evidence_validation import EvidenceLocationReason
 from codeguard.db.models import AIReviewAssessment
+
+
+def map_persisted_ai_review_assessments(
+    records: Sequence[AIReviewAssessment],
+) -> tuple[AIReviewFindingAssessment, ...]:
+    """Reconstruct AI candidates and their original evidence assessments."""
+
+    ordered_records = sorted(
+        records,
+        key=lambda record: record.candidate_index,
+    )
+
+    candidate_indices = [record.candidate_index for record in ordered_records]
+
+    if len(candidate_indices) != len(set(candidate_indices)):
+        raise ValueError("Duplicate AI assessment candidate indices.")
+    if len(ordered_records) > 50:
+        raise ValueError("An analysis cannot contain more than 50 AI assessments.")
+
+    expected_indices = list(range(len(ordered_records)))
+
+    if candidate_indices != expected_indices:
+        raise ValueError(
+            "AI assessment candidate indices must be contiguous starting at zero."
+        )
+
+    assessments: list[AIReviewFindingAssessment] = []
+
+    for record in ordered_records:
+        candidate = AIFindingCandidate.model_validate(
+            {
+                "title": record.title,
+                "severity": record.severity,
+                "confidence": record.confidence,
+                "file_path": record.file_path,
+                "line_number": record.line_number,
+                "problem": record.problem,
+                "evidence": record.evidence,
+                "why_it_matters": record.why_it_matters,
+                "suggested_fix": record.suggested_fix,
+                "recommended_validation": record.recommended_validation,
+            }
+        )
+
+        evidence_match = EvidenceMatchResult(
+            status=EvidenceMatchStatus(record.evidence_match_status),
+            reason=EvidenceMatchReason(record.evidence_match_reason),
+            file_path=record.file_path,
+            line_number=record.line_number,
+            location_reason=(
+                EvidenceLocationReason(record.location_reason)
+                if record.location_reason is not None
+                else None
+            ),
+        )
+
+        assessments.append(
+            AIReviewFindingAssessment(
+                candidate=candidate,
+                evidence_match=evidence_match,
+            )
+        )
+
+    return tuple(assessments)
 
 
 def map_ai_review_assessments(

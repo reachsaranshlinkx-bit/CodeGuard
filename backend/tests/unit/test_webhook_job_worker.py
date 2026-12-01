@@ -120,6 +120,7 @@ async def test_run_once_processes_job_and_marks_it_completed(
         owner="octocat",
         repo="CodeGuard",
         pull_number=42,
+        delivery_id="delivery-worker-001",
     )
 
     saved = queue.get_job("delivery-worker-001")

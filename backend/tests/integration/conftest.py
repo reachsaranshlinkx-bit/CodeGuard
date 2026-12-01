@@ -21,7 +21,7 @@ if sys.platform == "win32":
 
 
 EXPECTED_DATABASE = "codeguard_test"
-EXPECTED_REVISION = "c9756ef90115"
+EXPECTED_REVISION = "ffee830aeebb"
 
 REQUIRED_TABLES = {
     "repositories",
@@ -29,6 +29,7 @@ REQUIRED_TABLES = {
     "analyses",
     "findings",
     "ai_review_assessments",
+    "webhook_review_deliveries",
     "alembic_version",
 }
 

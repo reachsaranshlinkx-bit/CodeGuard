@@ -1,6 +1,6 @@
 import secrets
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, cast
 
 from fastapi import Depends, Header, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -10,7 +10,11 @@ from codeguard.context.repository_context_builder import (
 )
 from codeguard.core.config import Settings, get_settings
 from codeguard.github.client import GitHubClient
+from codeguard.services.persisted_review_recovery import (
+    PersistedReviewRecoveryService,
+)
 from codeguard.services.pull_request_analyzer import PullRequestAnalyzer
+from codeguard.services.review_workflow import ReviewWorkflowService
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
 )
@@ -69,6 +73,66 @@ def get_pull_request_analyzer(
     )
 
 
+def get_review_workflow_service(
+    request: Request,
+    github_client: Annotated[
+        GitHubClient,
+        Depends(get_github_client),
+    ],
+    analyzer: Annotated[
+        PullRequestAnalyzer,
+        Depends(get_pull_request_analyzer),
+    ],
+) -> ReviewWorkflowService:
+    """Provide the database-backed pull request review workflow."""
+
+    session_factory = cast(
+        async_sessionmaker[AsyncSession] | None,
+        getattr(
+            request.app.state,
+            "database_session_factory",
+            None,
+        ),
+    )
+
+    if session_factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unavailable.",
+        )
+
+    return ReviewWorkflowService(
+        session_factory=session_factory,
+        github_client=github_client,
+        analyzer=analyzer,
+    )
+
+
+def get_persisted_review_recovery_service(
+    request: Request,
+) -> PersistedReviewRecoveryService:
+    """Provide the database-backed persisted review recovery service."""
+
+    session_factory = cast(
+        async_sessionmaker[AsyncSession] | None,
+        getattr(
+            request.app.state,
+            "database_session_factory",
+            None,
+        ),
+    )
+
+    if session_factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unavailable.",
+        )
+
+    return PersistedReviewRecoveryService(
+        session_factory=session_factory,
+    )
+
+
 def require_api_key(
     settings: Annotated[Settings, Depends(get_settings)],
     provided_api_key: Annotated[
@@ -118,9 +182,13 @@ def get_webhook_delivery_store(
 
 
 def get_webhook_review_processor(
-    analyzer: Annotated[
-        PullRequestAnalyzer,
-        Depends(get_pull_request_analyzer),
+    workflow_service: Annotated[
+        ReviewWorkflowService,
+        Depends(get_review_workflow_service),
+    ],
+    recovery_service: Annotated[
+        PersistedReviewRecoveryService,
+        Depends(get_persisted_review_recovery_service),
     ],
     github_client: Annotated[
         GitHubClient,
@@ -131,10 +199,11 @@ def get_webhook_review_processor(
         Depends(get_settings),
     ],
 ) -> WebhookReviewProcessor:
-    """Provide the webhook review processing service."""
+    """Provide the database-backed webhook review processor."""
 
     return WebhookReviewProcessor(
-        analyzer=analyzer,
+        workflow_service=workflow_service,
+        recovery_service=recovery_service,
         github_client=github_client,
         publishing_enabled=settings.enable_review_publishing,
     )

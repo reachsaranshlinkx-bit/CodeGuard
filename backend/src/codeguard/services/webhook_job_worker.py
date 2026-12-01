@@ -101,6 +101,7 @@ class WebhookJobWorker:
                     owner=job.owner,
                     repo=job.repo,
                     pull_number=job.pull_number,
+                    delivery_id=job.delivery_id,
                 )
             except AIProviderError as exc:
                 disposition = classify_ai_provider_error(exc)

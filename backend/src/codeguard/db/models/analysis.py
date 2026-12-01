@@ -15,6 +15,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from codeguard.db.base import Base
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     from codeguard.db.models.ai_review_assessment import AIReviewAssessment
     from codeguard.db.models.finding import Finding
     from codeguard.db.models.pull_request import PullRequest
+    from codeguard.db.models.webhook_review_delivery import WebhookReviewDelivery
 
 
 class Analysis(
@@ -45,6 +47,13 @@ class Analysis(
             "status IN "
             "('queued', 'running', 'succeeded', 'partial', 'failed', 'cancelled')",
             name="status",
+        ),
+        CheckConstraint(
+            """
+            prepared_review_comments IS NULL
+            OR jsonb_typeof(prepared_review_comments) = 'array'
+            """,
+            name="prepared_review_comments_array",
         ),
         CheckConstraint(
             "files_analyzed >= 0",
@@ -120,6 +129,17 @@ class Analysis(
         ),
     )
 
+    prepared_review_comments: Mapped[list[dict[str, object]] | None] = mapped_column(
+        JSONB(none_as_null=True),
+        nullable=True,
+    )
+
+    webhook_delivery: Mapped[WebhookReviewDelivery | None] = relationship(
+        "WebhookReviewDelivery",
+        back_populates="analysis",
+        uselist=False,
+    )
+
     pull_request_id: Mapped[UUID] = mapped_column(
         ForeignKey("pull_requests.id", ondelete="RESTRICT"),
         nullable=False,
@@ -172,6 +192,16 @@ class Analysis(
     status: Mapped[str] = mapped_column(
         String(16),
         nullable=False,
+    )
+
+    lease_token: Mapped[UUID | None] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        nullable=True,
+    )
+
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     started_at: Mapped[datetime | None] = mapped_column(
