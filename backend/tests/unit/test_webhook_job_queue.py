@@ -61,6 +61,99 @@ def test_queue_can_be_initialized_more_than_once(
     assert result is not None
 
 
+def test_queued_job_survives_queue_reinitialization(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "restart_jobs.sqlite3"
+
+    original_queue = WebhookJobQueue(database_path)
+
+    original = original_queue.enqueue_job(
+        delivery_id="delivery-restart-101",
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=42,
+    )
+
+    # Simulate a new application instance opening the same database.
+    restarted_queue = WebhookJobQueue(database_path)
+
+    recovered = restarted_queue.get_job("delivery-restart-101")
+
+    assert recovered == original
+
+    # The new instance must also be able to claim the persisted job.
+    claimed = restarted_queue.claim_next_job()
+
+    assert claimed is not None
+    assert claimed.delivery_id == "delivery-restart-101"
+    assert claimed.status == "processing"
+    assert claimed.attempts == 1
+
+
+def test_new_queue_instance_reclaims_expired_job_after_restart(
+    tmp_path: Path,
+) -> None:
+    database_path = tmp_path / "restart_expired_jobs.sqlite3"
+
+    original_queue = WebhookJobQueue(database_path)
+
+    original_queue.enqueue_job(
+        delivery_id="delivery-restart-102",
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=42,
+    )
+
+    # The original worker claims the job.
+    original_claim = original_queue.claim_next_job()
+
+    assert original_claim is not None
+    assert original_claim.attempts == 1
+
+    # Simulate a crash followed by lease expiry.
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            UPDATE webhook_jobs
+            SET lease_expires_at = ?
+            WHERE delivery_id = ?
+            """,
+            (
+                "2000-01-01T00:00:00+00:00",
+                "delivery-restart-102",
+            ),
+        )
+
+    # A new queue instance represents the restarted application.
+    restarted_queue = WebhookJobQueue(database_path)
+
+    reclaimed = restarted_queue.claim_next_job(max_attempts=3)
+
+    assert reclaimed is not None
+    assert reclaimed.delivery_id == "delivery-restart-102"
+    assert reclaimed.status == "processing"
+    assert reclaimed.attempts == 2
+    assert reclaimed.lease_expires_at is not None
+
+    # The original worker must not complete the newer attempt.
+    with pytest.raises(ValueError, match="no longer current"):
+        original_queue.complete_job(
+            "delivery-restart-102",
+            attempt=original_claim.attempts,
+        )
+
+    saved = restarted_queue.get_job("delivery-restart-102")
+
+    assert saved is not None
+    assert saved.status == "processing"
+    assert saved.attempts == 2
+
+
 def test_enqueue_job_persists_pull_request_details(
     tmp_path: Path,
 ) -> None:
