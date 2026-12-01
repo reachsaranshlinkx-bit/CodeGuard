@@ -10,11 +10,15 @@ from fastapi import (
     status,
 )
 
-from codeguard.api.dependencies import get_webhook_job_queue
+from codeguard.api.dependencies import (
+    get_webhook_job_queue,
+    require_api_key,
+)
 from codeguard.core.config import Settings, get_settings
 from codeguard.github.webhook_signature import (
     verify_github_webhook_signature,
 )
+from codeguard.schemas.webhook import WebhookQueueStatsResponse
 from codeguard.webhooks.job_queue import WebhookJobQueue
 
 router = APIRouter(
@@ -193,3 +197,28 @@ async def receive_github_webhook(
         "repo": repo_name,
         "pull_number": pull_number,
     }
+
+
+@router.get(
+    "/queue/stats",
+    response_model=WebhookQueueStatsResponse,
+    dependencies=[Depends(require_api_key)],
+)
+def get_webhook_queue_stats(
+    job_queue: Annotated[
+        WebhookJobQueue,
+        Depends(get_webhook_job_queue),
+    ],
+) -> WebhookQueueStatsResponse:
+    """Return read-only operational statistics for the webhook queue."""
+
+    stats = job_queue.get_queue_stats()
+
+    return WebhookQueueStatsResponse(
+        queued=stats.queued,
+        processing=stats.processing,
+        completed=stats.completed,
+        failed=stats.failed,
+        expired_processing=stats.expired_processing,
+        total=stats.total,
+    )
