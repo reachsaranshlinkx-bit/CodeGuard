@@ -632,6 +632,143 @@ def test_enabled_lifespan_processes_queued_job(
     assert created_clients[0].closed is True
 
 
+def test_new_application_instance_recovers_expired_webhook_job(
+    tmp_path: Path,
+    monkeypatch,
+    fake_database_url: SecretStr,
+) -> None:
+    database_path = tmp_path / "application_restart.sqlite3"
+    delivery_id = "restart-integration-001"
+
+    # First application instance: persist and claim a webhook job.
+    first_settings = Settings(
+        _env_file=None,
+        webhook_worker_enabled=False,
+        webhook_database_path=database_path,
+    )
+    first_app = main.create_app(settings=first_settings)
+
+    first_queue = first_app.state.webhook_job_queue
+
+    first_queue.enqueue_job(
+        delivery_id=delivery_id,
+        event="pull_request",
+        action="opened",
+        owner="octocat",
+        repo="CodeGuard",
+        pull_number=42,
+    )
+
+    original_claim = first_queue.claim_next_job()
+
+    assert original_claim is not None
+    assert original_claim.status == "processing"
+    assert original_claim.attempts == 1
+
+    # Simulate the original worker crashing and its lease expiring.
+    with sqlite3.connect(database_path) as connection:
+        connection.execute(
+            """
+            UPDATE webhook_jobs
+            SET lease_expires_at = ?
+            WHERE delivery_id = ?
+            """,
+            (
+                "2000-01-01T00:00:00+00:00",
+                delivery_id,
+            ),
+        )
+
+    created_clients: list[FakeGitHubClient] = []
+    processed_event = Event()
+    processor_calls: list[tuple[str, str, int, str | None]] = []
+
+    def fake_client_factory(
+        token: str | None = None,
+    ) -> FakeGitHubClient:
+        client = FakeGitHubClient(token=token)
+        created_clients.append(client)
+        return client
+
+    class RestartReviewProcessor:
+        async def process(
+            self,
+            *,
+            owner: str,
+            repo: str,
+            pull_number: int,
+            delivery_id: str | None = None,
+        ) -> None:
+            processor_calls.append((owner, repo, pull_number, delivery_id))
+            processed_event.set()
+
+    def fake_processor_factory(
+        *,
+        workflow_service,
+        recovery_service,
+        github_client,
+        publishing_enabled: bool,
+    ) -> RestartReviewProcessor:
+        return RestartReviewProcessor()
+
+    monkeypatch.setattr(
+        main,
+        "GitHubClient",
+        fake_client_factory,
+    )
+    monkeypatch.setattr(
+        main,
+        "WebhookReviewProcessor",
+        fake_processor_factory,
+    )
+
+    # Second application instance: reopen the same SQLite database.
+    second_settings = Settings(
+        _env_file=None,
+        webhook_worker_enabled=True,
+        database_url=fake_database_url,
+        webhook_worker_poll_interval_seconds=1,
+        webhook_database_path=database_path,
+    )
+
+    second_app = main.create_app(settings=second_settings)
+    second_queue = second_app.state.webhook_job_queue
+
+    # Verify the second application can read the persisted job.
+    persisted = second_queue.get_job(delivery_id)
+
+    assert persisted is not None
+    assert persisted.status == "processing"
+    assert persisted.attempts == 1
+
+    with TestClient(second_app):
+        assert processed_event.wait(timeout=5)
+
+        deadline = time.monotonic() + 3
+        saved = second_queue.get_job(delivery_id)
+
+        while (
+            saved is not None
+            and saved.status != "completed"
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.01)
+            saved = second_queue.get_job(delivery_id)
+
+        assert saved is not None
+        assert saved.status == "completed"
+        assert saved.attempts == 2
+        assert saved.lease_expires_at is None
+        assert saved.last_error is None
+
+        assert second_app.state.webhook_worker is not None
+
+    assert processor_calls == [("octocat", "CodeGuard", 42, delivery_id)]
+
+    assert len(created_clients) == 1
+    assert created_clients[0].closed is True
+
+
 def test_github_client_is_closed_if_provider_selection_fails(
     tmp_path: Path,
     monkeypatch,
