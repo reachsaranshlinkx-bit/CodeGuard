@@ -26,6 +26,9 @@ from codeguard.github.schemas import GitHubPullRequest, GitHubRepository
 from codeguard.review.comment_mapper import build_inline_review_comments
 from codeguard.review.finding_models import ReviewReport
 from codeguard.review.report_builder import build_review_report
+from codeguard.services.analysis_lease_heartbeat import (
+    AnalysisLeaseHeartbeat,
+)
 from codeguard.services.pull_request_analyzer import (
     PullRequestAnalysisResult,
     PullRequestAnalyzer,
@@ -256,12 +259,19 @@ class ReviewWorkflowService:
 
         try:
             # Phase 2: Execute GitHub retrieval, static analysis and AI
-            # review without holding a PostgreSQL transaction.
-            analysis = await self._analyzer.analyze(
-                owner=owner,
-                repo=repo,
-                pull_number=pull_number,
-                pull_request=github_pull_request,
+            # review while periodically renewing the PostgreSQL lease.
+            analysis = await AnalysisLeaseHeartbeat(
+                session_factory=self._session_factory,
+                analysis_id=analysis_id,
+                lease_token=lease_token,
+                lease_seconds=self._lease_seconds,
+            ).run(
+                self._analyzer.analyze(
+                    owner=owner,
+                    repo=repo,
+                    pull_number=pull_number,
+                    pull_request=github_pull_request,
+                )
             )
 
             # Phase 3: Build the review report and prepare GitHub comments.

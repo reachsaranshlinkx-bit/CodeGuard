@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from typing import cast
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -40,6 +40,9 @@ from codeguard.db.models import (
 )
 from codeguard.db.repositories import AnalysisRepository
 from codeguard.github.schemas import GitHubPullRequest, GitHubRepository
+from codeguard.services.analysis_lease_heartbeat import (
+    AnalysisLeaseLostError,
+)
 from codeguard.services.persisted_review_recovery import (
     PersistedReviewRecoveryService,
     ReviewAnalysisInProgressError,
@@ -1032,6 +1035,191 @@ async def test_analyzer_failure_marks_analysis_failed(
         assert analysis_record.status == "failed"
         assert analysis_record.started_at is not None
         assert analysis_record.completed_at is not None
+
+
+async def test_workflow_renews_lease_while_analyzer_is_running(
+    review_workflow_session_factory: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Renew the real PostgreSQL lease during long-running analysis."""
+
+    renewal_observed = asyncio.Event()
+    renewed_expiries: list[datetime] = []
+
+    original_renew_lease = AnalysisRepository.renew_lease
+
+    async def tracked_renew_lease(
+        repository: AnalysisRepository,
+        analysis_id: UUID,
+        *,
+        lease_token: UUID,
+        lease_seconds: int,
+    ) -> Analysis | None:
+        renewed = await original_renew_lease(
+            repository,
+            analysis_id,
+            lease_token=lease_token,
+            lease_seconds=lease_seconds,
+        )
+
+        if renewed is not None:
+            assert renewed.lease_expires_at is not None
+            renewed_expiries.append(renewed.lease_expires_at)
+            renewal_observed.set()
+
+        return renewed
+
+    monkeypatch.setattr(
+        AnalysisRepository,
+        "renew_lease",
+        tracked_renew_lease,
+    )
+
+    class RenewalWaitingAnalyzer:
+        async def analyze(
+            self,
+            owner: str,
+            repo: str,
+            pull_number: int,
+            *,
+            pull_request: GitHubPullRequest | None = None,
+        ) -> PullRequestAnalysisResult:
+            assert owner == OWNER
+            assert repo == REPO
+            assert pull_number == PULL_NUMBER
+            assert pull_request is not None
+
+            # Wait until a real PostgreSQL lease renewal succeeds.
+            await asyncio.wait_for(
+                renewal_observed.wait(),
+                timeout=10,
+            )
+
+            # Allow the heartbeat transaction to finish committing.
+            await asyncio.sleep(0.05)
+
+            return make_analysis()
+
+    github = FakeGitHubMetadataClient()
+
+    analyzer = RenewalWaitingAnalyzer()
+
+    service = ReviewWorkflowService(
+        session_factory=review_workflow_session_factory,
+        github_client=github,
+        analyzer=cast(PullRequestAnalyzer, analyzer),
+        lease_seconds=3,
+    )
+
+    result = await service.execute(
+        owner=OWNER,
+        repo=REPO,
+        pull_number=PULL_NUMBER,
+    )
+
+    assert len(renewed_expiries) >= 1
+
+    async with review_workflow_session_factory() as session:
+        analysis_record = await session.get(
+            Analysis,
+            result.analysis_id,
+        )
+
+        assert analysis_record is not None
+        assert analysis_record.status == "succeeded"
+        assert analysis_record.lease_token is None
+        assert analysis_record.lease_expires_at is None
+
+
+async def test_workflow_cancels_analyzer_when_lease_ownership_is_lost(
+    review_workflow_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Reject analysis results after another owner replaces the lease."""
+
+    class LeaseReplacingAnalyzer:
+        def __init__(self) -> None:
+            self.replacement_token = uuid4()
+            self.replacement_expiry = datetime.now(UTC) + timedelta(minutes=5)
+            self.cancelled = False
+
+        async def analyze(
+            self,
+            owner: str,
+            repo: str,
+            pull_number: int,
+            *,
+            pull_request: GitHubPullRequest | None = None,
+        ) -> PullRequestAnalysisResult:
+            # Replace the original worker's lease in PostgreSQL.
+            # This happens before the next heartbeat renewal.
+            async with review_workflow_session_factory() as session:
+                running_analyses = list(
+                    (
+                        await session.scalars(
+                            select(Analysis).where(Analysis.status == "running")
+                        )
+                    ).all()
+                )
+
+                assert len(running_analyses) == 1
+
+                analysis_record = running_analyses[0]
+
+                analysis_record.lease_token = self.replacement_token
+                analysis_record.lease_expires_at = self.replacement_expiry
+
+                await session.commit()
+
+            # Simulate an analyzer that is still processing.
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+
+            raise AssertionError("Analyzer should have been cancelled.")
+
+    github = FakeGitHubMetadataClient()
+    analyzer = LeaseReplacingAnalyzer()
+
+    service = ReviewWorkflowService(
+        session_factory=review_workflow_session_factory,
+        github_client=github,
+        analyzer=cast(PullRequestAnalyzer, analyzer),
+        lease_seconds=3,
+    )
+
+    with pytest.raises(AnalysisLeaseLostError):
+        await asyncio.wait_for(
+            service.execute(
+                owner=OWNER,
+                repo=REPO,
+                pull_number=PULL_NUMBER,
+            ),
+            timeout=10,
+        )
+
+    assert analyzer.cancelled is True
+
+    async with review_workflow_session_factory() as session:
+        analyses = list((await session.scalars(select(Analysis))).all())
+
+        findings = list((await session.scalars(select(Finding))).all())
+
+        assessments = list((await session.scalars(select(AIReviewAssessment))).all())
+
+        assert len(analyses) == 1
+
+        analysis_record = analyses[0]
+
+        # The replacement owner must remain untouched.
+        assert analysis_record.status == "running"
+        assert analysis_record.lease_token == analyzer.replacement_token
+        assert analysis_record.lease_expires_at == analyzer.replacement_expiry
+
+        # The stale analyzer must not persist results.
+        assert findings == []
+        assert assessments == []
 
 
 async def test_analyzer_cancellation_marks_analysis_cancelled(
