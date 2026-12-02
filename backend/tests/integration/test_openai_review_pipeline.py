@@ -40,6 +40,9 @@ from codeguard.services.webhook_review_processor import (
     ReviewPublishResult,
     WebhookReviewProcessor,
 )
+from codeguard.webhooks.async_queue import (
+    SQLiteWebhookJobQueueAdapter,
+)
 from codeguard.webhooks.job_queue import WebhookJobQueue
 from codeguard.webhooks.schema_migrations import migrate_webhook_database
 
@@ -581,7 +584,7 @@ async def test_worker_retries_confirmed_not_sent_failure_and_completes(
         pull_number=PULL_NUMBER,
     )
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=harness.processor,
         max_attempts=2,
         retry_delay_seconds=0,
@@ -641,7 +644,7 @@ async def test_safe_not_sent_retries_stop_at_webhook_attempt_limit(
         pull_number=PULL_NUMBER,
     )
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=harness.processor,
         max_attempts=2,
         retry_delay_seconds=0,
@@ -768,7 +771,7 @@ async def test_worker_persists_provider_failure_disposition_without_unsafe_retry
         pull_number=PULL_NUMBER,
     )
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=harness.processor,
         max_attempts=5,
         retry_delay_seconds=0,
@@ -824,7 +827,7 @@ async def test_expired_webhook_lease_reuses_persisted_ai_result(
         repo=REPO,
         pull_number=PULL_NUMBER,
     )
-    first_claim = queue.claim_next_job(lease_seconds=10, max_attempts=3)
+    first_claim = queue.claim_next_job(lease_seconds=10, max_attempts=2)
     assert first_claim is not None
     assert first_claim.attempts == 1
 
@@ -848,7 +851,7 @@ async def test_expired_webhook_lease_reuses_persisted_ai_result(
             )
 
         worker = WebhookJobWorker(
-            queue=queue,
+            queue=SQLiteWebhookJobQueueAdapter(queue),
             processor=harness.processor,
             max_attempts=3,
             retry_delay_seconds=0,

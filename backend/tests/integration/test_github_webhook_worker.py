@@ -620,7 +620,9 @@ def test_webhook_worker_stops_after_maximum_attempts(
         assert job.status == "failed"
         assert job.attempts == 2
         assert job.lease_expires_at is None
-        assert job.last_error == "Persistent processing failure"
+        assert job.last_error == "exception=RuntimeError"
+
+        assert "Persistent processing failure" not in (job.last_error or "")
 
         assert len(processors) == 1
         assert processors[0].calls == 2

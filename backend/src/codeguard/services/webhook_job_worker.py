@@ -22,10 +22,10 @@ from codeguard.ai.execution_coordinator import (
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
 )
-from codeguard.webhooks.job_queue import (
-    WebhookJob,
-    WebhookJobQueueProtocol,
+from codeguard.webhooks.async_queue import (
+    AsyncWebhookJobQueueProtocol,
 )
+from codeguard.webhooks.job_queue import WebhookJob
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +36,7 @@ class WebhookJobWorker:
     def __init__(
         self,
         *,
-        queue: WebhookJobQueueProtocol,
+        queue: AsyncWebhookJobQueueProtocol,
         processor: WebhookReviewProcessor,
         lease_seconds: int = 300,
         max_attempts: int = 5,
@@ -75,8 +75,7 @@ class WebhookJobWorker:
         Returns True if a job was claimed, otherwise False.
         """
 
-        job = await asyncio.to_thread(
-            self._queue.claim_next_job,
+        job = await self._queue.claim_next_job(
             lease_seconds=self._lease_seconds,
             max_attempts=self._max_attempts,
         )
@@ -123,8 +122,7 @@ class WebhookJobWorker:
                             if disposition != AIProviderFailureDisposition.SAFE_TO_RETRY
                             else self._max_attempts
                         )
-                        await asyncio.to_thread(
-                            self._queue.fail_job,
+                        await self._queue.fail_job(
                             job.delivery_id,
                             attempt=job.attempts,
                             error=diagnostic,
@@ -170,8 +168,7 @@ class WebhookJobWorker:
                         )
                         # Exhaustion may fail this webhook delivery while an
                         # in-progress AI operation remains valid and unchanged.
-                        await asyncio.to_thread(
-                            self._queue.fail_job,
+                        await self._queue.fail_job(
                             job.delivery_id,
                             attempt=job.attempts,
                             error=diagnostic,
@@ -186,7 +183,13 @@ class WebhookJobWorker:
                         )
 
                 return True
+
             except Exception as exc:
+                # Store only the exception type, not its potentially
+                # sensitive message or provider response details.
+                diagnostic = f"exception={type(exc).__name__}"
+                terminal_attempt_limit = self._max_attempts
+
                 logger.error(
                     "Webhook review job %s failed with an ordinary exception.",
                     job.delivery_id,
@@ -197,13 +200,12 @@ class WebhookJobWorker:
 
                 if not lease_lost_event.is_set():
                     try:
-                        await asyncio.to_thread(
-                            self._queue.fail_job,
+                        await self._queue.fail_job(
                             job.delivery_id,
                             attempt=job.attempts,
-                            error=str(exc),
+                            error=diagnostic,
                             retry_delay_seconds=self._retry_delay_seconds,
-                            max_attempts=self._max_attempts,
+                            max_attempts=terminal_attempt_limit,
                         )
                     except ValueError:
                         logger.warning(
@@ -226,8 +228,7 @@ class WebhookJobWorker:
                 return True
 
             try:
-                await asyncio.to_thread(
-                    self._queue.complete_job,
+                await self._queue.complete_job(
                     job.delivery_id,
                     attempt=job.attempts,
                 )
@@ -384,8 +385,7 @@ class WebhookJobWorker:
                 pass
 
             try:
-                await asyncio.to_thread(
-                    self._queue.renew_job_lease,
+                await self._queue.renew_job_lease(
                     job.delivery_id,
                     attempt=job.attempts,
                     lease_seconds=self._lease_seconds,

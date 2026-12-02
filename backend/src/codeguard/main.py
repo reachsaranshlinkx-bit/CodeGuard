@@ -32,6 +32,9 @@ from codeguard.services.webhook_job_worker import WebhookJobWorker
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
 )
+from codeguard.webhooks.async_queue import (
+    SQLiteWebhookJobQueueAdapter,
+)
 from codeguard.webhooks.delivery_store import WebhookDeliveryStore
 from codeguard.webhooks.job_queue import WebhookJobQueue
 from codeguard.webhooks.schema_migrations import migrate_webhook_database
@@ -157,7 +160,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
 
             worker = WebhookJobWorker(
-                queue=app.state.webhook_job_queue,
+                queue=app.state.webhook_job_queue_port,
                 processor=processor,
                 max_attempts=app_settings.webhook_worker_max_attempts,
                 retry_delay_seconds=app_settings.webhook_worker_retry_delay_seconds,
@@ -227,6 +230,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.state.webhook_job_queue = WebhookJobQueue(
         database_path=app_settings.webhook_database_path,
+    )
+
+    app.state.webhook_job_queue_port = SQLiteWebhookJobQueueAdapter(
+        app.state.webhook_job_queue,
     )
 
     app.state.webhook_worker = None
