@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import cast
 
 import pytest
@@ -21,6 +22,9 @@ from codeguard.services.pull_request_analyzer import PullRequestAnalyzer
 from codeguard.services.review_workflow import ReviewWorkflowService
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
+)
+from codeguard.webhooks.async_queue import (
+    SQLiteWebhookJobQueueAdapter,
 )
 from codeguard.webhooks.job_queue import WebhookJobQueue
 
@@ -166,12 +170,16 @@ def test_analyzer_dependency_uses_provided_github_client() -> None:
 
 
 def test_get_webhook_job_queue_returns_configured_queue(
-    tmp_path,
+    tmp_path: Path,
 ) -> None:
     app = FastAPI()
+
     queue = WebhookJobQueue(tmp_path / "jobs.sqlite3")
 
+    queue_port = SQLiteWebhookJobQueueAdapter(queue)
+
     app.state.webhook_job_queue = queue
+    app.state.webhook_job_queue_port = queue_port
 
     request = Request(
         {
@@ -180,7 +188,7 @@ def test_get_webhook_job_queue_returns_configured_queue(
         }
     )
 
-    assert get_webhook_job_queue(request) is queue
+    assert get_webhook_job_queue(request) is queue_port
 
 
 def test_get_webhook_job_queue_raises_when_not_configured() -> None:

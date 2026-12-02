@@ -18,8 +18,10 @@ from codeguard.services.review_workflow import ReviewWorkflowService
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
 )
+from codeguard.webhooks.async_queue import (
+    AsyncWebhookJobQueueProtocol,
+)
 from codeguard.webhooks.delivery_store import WebhookDeliveryStore
-from codeguard.webhooks.job_queue import WebhookJobQueueProtocol
 
 
 async def get_db_session(request: Request) -> AsyncIterator[AsyncSession]:
@@ -211,16 +213,16 @@ def get_webhook_review_processor(
 
 def get_webhook_job_queue(
     request: Request,
-) -> WebhookJobQueueProtocol:
-    """Provide the application-scoped durable webhook job queue."""
+) -> AsyncWebhookJobQueueProtocol:
+    """Provide the application-scoped async webhook job queue."""
 
     queue = getattr(
         request.app.state,
-        "webhook_job_queue",
+        "webhook_job_queue_port",
         None,
     )
 
-    if not isinstance(queue, WebhookJobQueueProtocol):
-        raise RuntimeError("Webhook job queue is not configured.")
+    if not isinstance(queue, AsyncWebhookJobQueueProtocol):
+        raise RuntimeError("Async webhook job queue is not configured.")
 
     return queue

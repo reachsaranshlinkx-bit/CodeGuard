@@ -5,6 +5,7 @@ import pytest
 
 import codeguard.main as main_module
 from codeguard.core.config import Settings
+from codeguard.webhooks.job_queue import WebhookJobQueue
 from codeguard.webhooks.schema_migrations import migrate_webhook_database
 
 
@@ -410,10 +411,14 @@ def test_application_runs_migration_before_store_construction(
         assert events[0] == "migration"
         return object()
 
-    def fake_job_queue(*, database_path: Path) -> object:
+    def fake_job_queue(
+        *,
+        database_path: Path,
+    ) -> WebhookJobQueue:
         events.append("job_queue")
         assert events[0] == "migration"
-        return object()
+
+        return WebhookJobQueue(database_path)
 
     monkeypatch.setattr(main_module, "migrate_webhook_database", fake_migration)
     monkeypatch.setattr(

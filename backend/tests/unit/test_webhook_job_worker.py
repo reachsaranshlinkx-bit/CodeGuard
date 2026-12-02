@@ -28,6 +28,9 @@ from codeguard.ai.operation_repository import (
     AIOperationStatus,
 )
 from codeguard.services.webhook_job_worker import WebhookJobWorker
+from codeguard.webhooks.async_queue import (
+    SQLiteWebhookJobQueueAdapter,
+)
 from codeguard.webhooks.job_queue import WebhookJobQueue
 
 
@@ -91,7 +94,7 @@ async def test_run_once_returns_false_when_queue_is_empty(
     processor = AsyncMock()
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
     )
 
@@ -108,7 +111,7 @@ async def test_run_once_processes_job_and_marks_it_completed(
     processor = AsyncMock()
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
     )
 
@@ -169,7 +172,7 @@ async def test_run_once_renews_lease_while_processor_is_running(
     monkeypatch.setattr(queue, "renew_job_lease", track_renewal)
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         lease_seconds=1,
     )
@@ -230,7 +233,7 @@ async def test_run_once_does_not_complete_after_heartbeat_loses_reclaimed_lease(
     monkeypatch.setattr(queue, "renew_job_lease", observe_renewal)
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         lease_seconds=1,
         max_attempts=3,
@@ -284,7 +287,7 @@ async def test_run_once_schedules_retry_when_processing_fails(
     processor.process.side_effect = RuntimeError("Temporary GitHub API error")
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=0,
         max_attempts=3,
@@ -300,7 +303,8 @@ async def test_run_once_schedules_retry_when_processing_fails(
     assert saved.status == "queued"
     assert saved.attempts == 1
     assert saved.lease_expires_at is None
-    assert saved.last_error == "Temporary GitHub API error"
+    assert saved.last_error == "exception=RuntimeError"
+    assert "Temporary GitHub API error" not in (saved.last_error or "")
 
 
 async def test_retryable_coordinator_error_uses_configured_bounded_retry(
@@ -341,7 +345,7 @@ async def test_retryable_coordinator_error_uses_configured_bounded_retry(
 
     monkeypatch.setattr(queue, "fail_job", record_fail_job)
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=17,
         max_attempts=4,
@@ -399,7 +403,7 @@ async def test_terminal_coordinator_errors_fail_webhook_job_immediately(
     processor = AsyncMock()
     processor.process.side_effect = coordinator_error
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=17,
         max_attempts=4,
@@ -426,7 +430,9 @@ async def test_coordinator_permanent_failure_preserves_safe_disposition(
     enqueue_test_job(queue)
     processor = AsyncMock()
     processor.process.side_effect = make_permanent_execution_error()
-    worker = WebhookJobWorker(queue=queue, processor=processor)
+    worker = WebhookJobWorker(
+        queue=SQLiteWebhookJobQueueAdapter(queue), processor=processor
+    )
 
     await worker.run_once()
 
@@ -475,7 +481,7 @@ async def test_in_progress_coordinator_error_uses_bounded_retry(
 
     monkeypatch.setattr(queue, "fail_job", record_fail_job)
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=23,
         max_attempts=3,
@@ -520,7 +526,9 @@ async def test_cancellation_propagates_without_acknowledgement_or_retry(
         await asyncio.Future()
 
     processor.process.side_effect = cancel_while_processing
-    worker = WebhookJobWorker(queue=queue, processor=processor)
+    worker = WebhookJobWorker(
+        queue=SQLiteWebhookJobQueueAdapter(queue), processor=processor
+    )
     task = asyncio.create_task(worker.run_once())
 
     await asyncio.wait_for(processing_started.wait(), timeout=1)
@@ -559,7 +567,9 @@ async def test_stale_worker_failure_cannot_change_reclaimed_attempt(
         raise RuntimeError("stale worker failure")
 
     processor.process.side_effect = expire_lease_then_fail
-    worker = WebhookJobWorker(queue=queue, processor=processor, max_attempts=3)
+    worker = WebhookJobWorker(
+        queue=SQLiteWebhookJobQueueAdapter(queue), processor=processor, max_attempts=3
+    )
 
     await worker.run_once()
 
@@ -578,7 +588,7 @@ async def test_run_once_permanently_fails_after_maximum_attempts(
     processor.process.side_effect = RuntimeError("Permanent processing failure")
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         max_attempts=1,
     )
@@ -593,7 +603,8 @@ async def test_run_once_permanently_fails_after_maximum_attempts(
     assert saved.status == "failed"
     assert saved.attempts == 1
     assert saved.lease_expires_at is None
-    assert saved.last_error == "Permanent processing failure"
+    assert saved.last_error == "exception=RuntimeError"
+    assert "Permanent processing failure" not in (saved.last_error or "")
 
 
 async def test_not_sent_ai_failure_uses_existing_bounded_retry(
@@ -607,7 +618,7 @@ async def test_not_sent_ai_failure_uses_existing_bounded_retry(
     )
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=0,
         max_attempts=3,
@@ -647,7 +658,7 @@ async def test_uncertain_or_permanent_ai_failures_are_terminal(
     processor.process.side_effect = provider_error
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=0,
         max_attempts=5,
@@ -678,7 +689,9 @@ async def test_ai_diagnostic_preserves_safe_metadata_and_hides_sensitive_chain(
     processor = AsyncMock()
     processor.process.side_effect = provider_error
 
-    worker = WebhookJobWorker(queue=queue, processor=processor)
+    worker = WebhookJobWorker(
+        queue=SQLiteWebhookJobQueueAdapter(queue), processor=processor
+    )
 
     with caplog.at_level(logging.WARNING):
         await worker.run_once()
@@ -708,7 +721,9 @@ async def test_rate_limit_diagnostic_preserves_bounded_retry_metadata(
     provider_error.__cause__ = RuntimeError(secret)
     processor = AsyncMock()
     processor.process.side_effect = provider_error
-    worker = WebhookJobWorker(queue=queue, processor=processor)
+    worker = WebhookJobWorker(
+        queue=SQLiteWebhookJobQueueAdapter(queue), processor=processor
+    )
 
     with caplog.at_level(logging.ERROR):
         await worker.run_once()
@@ -734,7 +749,7 @@ async def test_not_sent_ai_failure_respects_maximum_attempts(
     )
 
     worker = WebhookJobWorker(
-        queue=queue,
+        queue=SQLiteWebhookJobQueueAdapter(queue),
         processor=processor,
         retry_delay_seconds=0,
         max_attempts=1,
