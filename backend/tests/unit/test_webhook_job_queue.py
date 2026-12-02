@@ -5,7 +5,20 @@ from pathlib import Path
 
 import pytest
 
-from codeguard.webhooks.job_queue import WebhookJobQueue
+from codeguard.webhooks.job_queue import (
+    WebhookJobQueue,
+    WebhookJobQueueProtocol,
+)
+
+
+def test_sqlite_queue_implements_repository_protocol(
+    tmp_path: Path,
+) -> None:
+    queue = WebhookJobQueue(
+        tmp_path / "protocol_test.sqlite3",
+    )
+
+    assert isinstance(queue, WebhookJobQueueProtocol)
 
 
 def test_queue_creates_database_and_job_table(

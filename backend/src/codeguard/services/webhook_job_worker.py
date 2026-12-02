@@ -24,7 +24,7 @@ from codeguard.services.webhook_review_processor import (
 )
 from codeguard.webhooks.job_queue import (
     WebhookJob,
-    WebhookJobQueue,
+    WebhookJobQueueProtocol,
 )
 
 logger = logging.getLogger(__name__)
@@ -36,7 +36,7 @@ class WebhookJobWorker:
     def __init__(
         self,
         *,
-        queue: WebhookJobQueue,
+        queue: WebhookJobQueueProtocol,
         processor: WebhookReviewProcessor,
         lease_seconds: int = 300,
         max_attempts: int = 5,

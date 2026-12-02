@@ -1,3 +1,4 @@
+import asyncio
 import json
 from typing import Annotated, Any
 
@@ -19,7 +20,7 @@ from codeguard.github.webhook_signature import (
     verify_github_webhook_signature,
 )
 from codeguard.schemas.webhook import WebhookQueueStatsResponse
-from codeguard.webhooks.job_queue import WebhookJobQueue
+from codeguard.webhooks.job_queue import WebhookJobQueueProtocol
 
 router = APIRouter(
     prefix="/api/v1/webhooks",
@@ -35,7 +36,7 @@ async def receive_github_webhook(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     job_queue: Annotated[
-        WebhookJobQueue,
+        WebhookJobQueueProtocol,
         Depends(get_webhook_job_queue),
     ],
     signature: Annotated[
@@ -150,7 +151,8 @@ async def receive_github_webhook(
 
     # Persist the validated webhook as a durable background job.
     try:
-        job = job_queue.enqueue_job(
+        job = await asyncio.to_thread(
+            job_queue.enqueue_job,
             delivery_id=delivery,
             event=event,
             action=action,
@@ -206,7 +208,7 @@ async def receive_github_webhook(
 )
 def get_webhook_queue_stats(
     job_queue: Annotated[
-        WebhookJobQueue,
+        WebhookJobQueueProtocol,
         Depends(get_webhook_job_queue),
     ],
 ) -> WebhookQueueStatsResponse:
