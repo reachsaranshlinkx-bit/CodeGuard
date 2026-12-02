@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal, Protocol, cast, runtime_checkable
 
 JobStatus = Literal["queued", "processing", "completed", "failed"]
 
@@ -44,6 +44,61 @@ class WebhookQueueStats:
     def total(self) -> int:
         """Return the total number of persisted jobs."""
         return self.queued + self.processing + self.completed + self.failed
+
+
+@runtime_checkable
+class WebhookJobQueueProtocol(Protocol):
+    """Storage contract required by the webhook API and worker."""
+
+    def enqueue_job(
+        self,
+        *,
+        delivery_id: str,
+        event: str,
+        action: str,
+        owner: str,
+        repo: str,
+        pull_number: int,
+    ) -> WebhookJob: ...
+
+    def get_job(
+        self,
+        delivery_id: str,
+    ) -> WebhookJob | None: ...
+
+    def get_queue_stats(self) -> WebhookQueueStats: ...
+
+    def claim_next_job(
+        self,
+        *,
+        lease_seconds: int = 300,
+        max_attempts: int = 5,
+    ) -> WebhookJob | None: ...
+
+    def renew_job_lease(
+        self,
+        delivery_id: str,
+        *,
+        attempt: int,
+        lease_seconds: int = 300,
+    ) -> None: ...
+
+    def complete_job(
+        self,
+        delivery_id: str,
+        *,
+        attempt: int,
+    ) -> None: ...
+
+    def fail_job(
+        self,
+        delivery_id: str,
+        *,
+        attempt: int,
+        error: str,
+        retry_delay_seconds: int = 30,
+        max_attempts: int = 5,
+    ) -> None: ...
 
 
 class WebhookJobQueue:
