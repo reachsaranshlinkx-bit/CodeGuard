@@ -235,12 +235,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                                     "Database shutdown failed."
                                 ) from None
 
+    is_production = app_settings.environment == "production"
+
     app = FastAPI(
         title=app_settings.app_name,
         version=app_settings.app_version,
         description=app_settings.app_description,
         debug=app_settings.debug,
         lifespan=lifespan,
+        docs_url=None if is_production else "/docs",
+        redoc_url=None if is_production else "/redoc",
+        openapi_url=None if is_production else "/openapi.json",
     )
 
     migrate_webhook_database(app_settings.webhook_database_path)

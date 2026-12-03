@@ -24,6 +24,10 @@ RUN uv sync --frozen --no-dev --no-install-project
 # Copy application source
 COPY src ./src
 
+# Copy Alembic configuration and database migrations
+COPY alembic.ini ./alembic.ini
+COPY alembic ./alembic
+
 # Install CodeGuard itself
 RUN uv sync --frozen --no-dev --no-editable
 
