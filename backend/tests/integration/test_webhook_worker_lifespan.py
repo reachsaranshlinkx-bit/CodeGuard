@@ -25,6 +25,9 @@ from codeguard.context.repository_context_builder import (
 )
 from codeguard.core.config import Settings
 from codeguard.main import run_webhook_worker
+from codeguard.webhooks.postgres_queue import (
+    PostgresWebhookJobQueueAdapter,
+)
 
 
 class FakeDatabaseConnection:
@@ -230,6 +233,71 @@ def test_mock_provider_is_injected_into_analyzer(
 
     assert len(created_clients) == 1
     assert created_clients[0].closed is True
+
+
+def test_postgres_queue_is_initialized_when_worker_is_disabled(
+    tmp_path: Path,
+    fake_database_url: SecretStr,
+) -> None:
+    """PostgreSQL queue must initialize even when the worker is disabled."""
+
+    # The fixture returns the same fake engine used by application startup.
+    engine = main.create_database_engine(fake_database_url)
+
+    settings = Settings(
+        _env_file=None,
+        database_url=fake_database_url,
+        webhook_job_queue_backend="postgres",
+        webhook_worker_enabled=False,
+        webhook_database_path=tmp_path / "postgres-queue.sqlite3",
+    )
+
+    app = main.create_app(settings=settings)
+
+    # PostgreSQL queue is initialized during lifespan, not create_app().
+    assert app.state.webhook_job_queue is None
+    assert app.state.webhook_job_queue_port is None
+
+    with TestClient(app):
+        assert isinstance(
+            app.state.webhook_job_queue_port,
+            PostgresWebhookJobQueueAdapter,
+        )
+
+        assert app.state.database_engine is engine
+        assert app.state.database_session_factory is not None
+        assert app.state.webhook_worker is None
+
+    # Application shutdown disposes of the database engine.
+    assert engine.disposed is True
+    assert app.state.database_engine is None
+    assert app.state.database_session_factory is None
+
+
+def test_postgres_queue_requires_database_url(
+    tmp_path: Path,
+) -> None:
+    """PostgreSQL selection must not silently fall back to SQLite."""
+
+    settings = Settings(
+        _env_file=None,
+        database_url=None,
+        webhook_job_queue_backend="postgres",
+        webhook_worker_enabled=False,
+        webhook_database_path=tmp_path / "missing-database.sqlite3",
+    )
+
+    app = main.create_app(settings=settings)
+
+    assert app.state.webhook_job_queue is None
+    assert app.state.webhook_job_queue_port is None
+
+    with pytest.raises(
+        RuntimeError,
+        match="requires CODEGUARD_DATABASE_URL",
+    ):
+        with TestClient(app):
+            pass
 
 
 def test_selected_provider_client_is_closed_during_lifespan_shutdown(

@@ -6,6 +6,7 @@ from codeguard.core.config import Settings
 
 def test_settings_use_expected_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("CODEGUARD_AI_PROVIDER", raising=False)
+    monkeypatch.delenv("CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND", raising=False)
     monkeypatch.delenv("CODEGUARD_OPENAI_REQUEST_TIMEOUT_SECONDS", raising=False)
     monkeypatch.delenv("CODEGUARD_WEBHOOK_WORKER_MAX_ATTEMPTS", raising=False)
     monkeypatch.delenv("CODEGUARD_WEBHOOK_WORKER_RETRY_DELAY_SECONDS", raising=False)
@@ -15,6 +16,7 @@ def test_settings_use_expected_defaults(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.app_version == "0.1.0"
     assert settings.environment == "development"
     assert settings.debug is False
+    assert settings.webhook_job_queue_backend == "sqlite"
     assert settings.log_level == "INFO"
     assert settings.ai_provider == "disabled"
     assert settings.openai_request_timeout_seconds == 30.0
@@ -421,4 +423,25 @@ def test_webhook_worker_rejects_invalid_poll_interval(
         ValidationError,
         match="CODEGUARD_WEBHOOK_WORKER_POLL_INTERVAL_SECONDS",
     ):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("backend", ["sqlite", "postgres"])
+def test_webhook_job_queue_backend_is_loaded_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+) -> None:
+    monkeypatch.setenv("CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND", backend)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.webhook_job_queue_backend == backend
+
+
+def test_webhook_job_queue_backend_rejects_unsupported_environment_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND", "redis")
+
+    with pytest.raises(ValidationError):
         Settings(_env_file=None)

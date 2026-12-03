@@ -37,6 +37,9 @@ from codeguard.webhooks.async_queue import (
 )
 from codeguard.webhooks.delivery_store import WebhookDeliveryStore
 from codeguard.webhooks.job_queue import WebhookJobQueue
+from codeguard.webhooks.postgres_queue import (
+    PostgresWebhookJobQueueAdapter,
+)
 from codeguard.webhooks.schema_migrations import migrate_webhook_database
 
 logger = logging.getLogger(__name__)
@@ -89,6 +92,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         provider_selection: AIReviewProviderSelection | None = None
 
         try:
+            if (
+                app_settings.webhook_job_queue_backend == "postgres"
+                and app_settings.database_url is None
+            ):
+                logger.error("postgres_webhook_queue_requires_database")
+                raise RuntimeError(
+                    "PostgreSQL webhook job queue requires CODEGUARD_DATABASE_URL."
+                )
             if app_settings.database_url is not None:
                 try:
                     database_engine = create_database_engine(
@@ -102,6 +113,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 except Exception:
                     logger.error("database_initialization_failed")
                     raise RuntimeError("Database initialization failed.") from None
+            if app_settings.webhook_job_queue_backend == "postgres":
+                session_factory = app.state.database_session_factory
+
+                if session_factory is None:
+                    raise RuntimeError(
+                        "PostgreSQL webhook job queue requires "
+                        "an initialized database session factory."
+                    )
+
+                app.state.webhook_job_queue_port = PostgresWebhookJobQueueAdapter(
+                    session_factory
+                )
+
+                logger.info("postgres_webhook_job_queue_initialized")
 
             if not app_settings.webhook_worker_enabled:
                 logger.info("webhook_worker_disabled")
@@ -228,14 +253,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         database_path=app_settings.webhook_database_path,
     )
 
-    app.state.webhook_job_queue = WebhookJobQueue(
-        database_path=app_settings.webhook_database_path,
-    )
+    if app_settings.webhook_job_queue_backend == "sqlite":
+        app.state.webhook_job_queue = WebhookJobQueue(
+            database_path=app_settings.webhook_database_path,
+        )
 
-    app.state.webhook_job_queue_port = SQLiteWebhookJobQueueAdapter(
-        app.state.webhook_job_queue,
-    )
+        app.state.webhook_job_queue_port = SQLiteWebhookJobQueueAdapter(
+            app.state.webhook_job_queue,
+        )
+    else:
+        app.state.webhook_job_queue = None
+        app.state.webhook_job_queue_port = None
 
+    # These statements must be outside the if/else branches.
     app.state.webhook_worker = None
     app.state.database_engine = None
     app.state.database_session_factory = None
@@ -256,4 +286,5 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
+# This must be at column 1.
 app = create_app()
