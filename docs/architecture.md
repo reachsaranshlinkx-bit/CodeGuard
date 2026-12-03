@@ -1,9 +1,9 @@
 
 # CodeGuard — System Architecture
 
-- **Document status:** Initial Architecture Draft.
+- **Document status:** Architecture baseline with implementation updates through M11.3.
 - **Architecture review:** Pending.
-- **Next milestone:** Milestone 1 — Project Foundation.
+- **Current implementation:** M11.3 — PostgreSQL webhook job queue.
 
 ---
 
@@ -15,9 +15,9 @@ The application uses a modular backend architecture with a controlled analysis p
 
 The architecture separates deterministic code analysis from AI-based reasoning.
 
-The system will initially support manual pull request analysis for Python repositories.
+The initial implementation supported manual pull request analysis for Python repositories. GitHub webhook ingestion and background job processing have since been introduced incrementally, with the PostgreSQL queue implementation documented in M11.3.
 
-Additional languages, automated webhooks, background processing, and frontend functionality will be introduced incrementally.
+Additional languages and frontend functionality will be introduced incrementally.
 
 ## 2. Architecture Principles
 
@@ -593,6 +593,65 @@ All reused code must be reviewed, tested and adapted to CodeGuard's requirements
 
 ---
 
-**Document status:** Initial Architecture Draft.  
-**Architecture review:** Pending.  
-**Next milestone:** Milestone 1 — Project Foundation.
+
+## Implementation Update — M11.3: PostgreSQL Webhook Job Queue
+
+The application supports two webhook job queue backends:
+
+- **SQLite:** Default backend, preserving the existing local development behavior.
+- **PostgreSQL:** Persistent queue backend selected through
+  `CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND=postgres`.
+
+The PostgreSQL backend requires `CODEGUARD_DATABASE_URL`.
+
+### Queue Architecture
+
+The PostgreSQL implementation uses:
+
+- `WebhookJobRecord` as the SQLAlchemy model.
+- `PostgresWebhookJobRepository` for persistence and job lifecycle operations.
+- `PostgresWebhookJobQueueAdapter` to implement the asynchronous queue protocol.
+- The existing webhook worker to process queued jobs.
+
+The `webhook_jobs` table stores delivery identity, GitHub event information,
+pull request details, job status, attempt count, retry availability,
+lease expiration, and error information.
+
+### Reliability and Concurrency
+
+The PostgreSQL queue supports:
+
+- Idempotent enqueueing using the GitHub delivery ID.
+- Atomic concurrent job claiming with PostgreSQL row locking and
+  `SKIP LOCKED`.
+- Lease renewal and protection against stale worker attempts.
+- Bounded retries and permanent failure after the configured
+  maximum number of attempts.
+- Recovery of expired processing leases after application restarts.
+
+The repository does not commit transactions independently.
+Transaction boundaries are owned by the queue adapter.
+
+### Separation of Operational Stores
+
+M11.3 migrates the webhook job queue to PostgreSQL.
+The existing SQLite webhook delivery store and AI-operation execution
+store remain separate and are not migrated by this milestone.
+
+### Configuration
+
+- `CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND=sqlite` selects SQLite.
+- `CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND=postgres` selects PostgreSQL.
+- `CODEGUARD_DATABASE_URL` supplies the PostgreSQL connection URL.
+- `CODEGUARD_WEBHOOK_WORKER_ENABLED` independently controls whether
+  the background worker starts.
+
+### Database Migration
+
+Alembic revision: `7b204988907e`
+
+Apply migrations using:
+
+```powershell
+uv run alembic upgrade head
+```

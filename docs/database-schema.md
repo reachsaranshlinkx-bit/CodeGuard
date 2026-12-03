@@ -1,10 +1,10 @@
 # CodeGuard Database Schema Design
 
-**Status:** Proposed design for review
+**Status:** Historical design document with implementation addenda.
 
-**Scope:** PostgreSQL application data model for Milestone 7.2.1
+**Scope:** PostgreSQL application data model, initially proposed for Milestone 7.2.1, with subsequent implementation updates documented below.
 
-**Implementation status:** Design only; no SQLAlchemy models or migrations are included.
+**Implementation status:** The original five-entity section remains the Milestone 7.2.1 design record. The M11.3 `webhook_jobs` table has been implemented through SQLAlchemy and Alembic revision `7b204988907e`; see the M11.3 addendum.
 
 ## 1. Design overview
 
@@ -429,11 +429,14 @@ erDiagram
 2. **Standalone recommendations:** Defer a separate recommendation entity until
    production defines an independent recommendation contract. That contract
    should specify ownership/linkage, cardinality, and lifecycle.
-3. **PostgreSQL and existing SQLite stores:** The application has a SQLAlchemy
-   PostgreSQL engine, while durable webhook delivery and AI-operation execution
-   currently use SQLite. Decide whether those operational stores remain separate
-   or are migrated later; this design does not duplicate their lease/result
-   records in PostgreSQL.
+3. **PostgreSQL and existing SQLite stores:** M11.3 introduces the
+   PostgreSQL `webhook_jobs` table for durable webhook job queuing,
+   leasing, retries, and restart recovery. The separate
+   `WebhookDeliveryStore` and AI-operation execution store continue
+   to use SQLite. This milestone migrates the job queue only; it
+   does not migrate or duplicate those separate stores' delivery
+   and AI-operation records. Any future convergence is a separate
+   migration decision.
 4. **Retention and erasure:** Set retention periods for analysis history and
    repository-derived evidence, including backups and user-requested deletion
    behavior.
@@ -460,4 +463,59 @@ erDiagram
 | Review API repository context and unavailable mapping | `Analysis.repository_context` stores only the structured context metadata; `files_with_unavailable_mapping` stores a JSONB array. No retrieved source content is stored. |
 | Production test-validation contract | Each candidate's required `recommended_validation` is stored directly on its `AIReviewAssessment`. There is no current top-level production recommendation collection; defer a standalone entity until such a contract exists. |
 | Evaluation `recommended_test_scenarios` | These values are benchmark ground truth, not production output. Keep them in the versioned evaluation dataset/evaluation workflow and outside production persistence. |
-| Existing SQLite webhook and AI-operation repositories | Outside these five PostgreSQL entities and unchanged by this design. Their migration/convergence is an open operational decision, not a reason to alter current SQLite behavior in this milestone. |
+| Existing SQLite webhook delivery and AI-operation stores | These remain separate SQLite stores and are unchanged by M11.3. The PostgreSQL `webhook_jobs` queue is an additional queue store documented in the M11.3 addendum; it does not migrate or duplicate the delivery and AI-operation records. |
+
+
+## Implementation Addendum — M11.3 Webhook Jobs
+
+**Status:** Implemented.
+
+**Alembic revision:** `7b204988907e`
+
+### `webhook_jobs`
+
+| Column | Type | Description |
+|---|---|---|
+| `id` | UUID | Primary key |
+| `delivery_id` | VARCHAR(255) | Unique GitHub webhook delivery ID |
+| `event` | VARCHAR | GitHub webhook event |
+| `action` | VARCHAR | GitHub webhook action |
+| `owner` | VARCHAR | Repository owner |
+| `repo` | VARCHAR | Repository name |
+| `pull_number` | INTEGER | Positive pull request number |
+| `status` | VARCHAR(16) | queued, processing, completed, or failed |
+| `attempts` | INTEGER | Number of processing attempts |
+| `available_at` | TIMESTAMPTZ | Earliest eligible processing time |
+| `lease_expires_at` | TIMESTAMPTZ, nullable | Processing lease expiration |
+| `last_error` | TEXT, nullable | Last processing error |
+| `created_at` | TIMESTAMPTZ | Creation timestamp |
+| `updated_at` | TIMESTAMPTZ | Last update timestamp |
+
+### Constraints
+
+- Delivery IDs are unique and between 1 and 255 characters.
+- Event, action, owner, and repository values cannot be empty.
+- Pull request number must be positive.
+- Attempts cannot be negative.
+- Job status must be one of the four supported states.
+- Processing jobs must have a lease expiration.
+- Non-processing jobs must not have a lease expiration.
+
+### Indexes
+
+- `ix_webhook_jobs_queued_available`: partial index for queued jobs,
+  ordered by availability and creation time.
+- `ix_webhook_jobs_expired_lease`: partial index for processing jobs,
+  ordered by lease expiration and creation time.
+
+### Queue Lifecycle
+
+`queued -> processing -> completed`
+
+A failed processing attempt can return a job to `queued` with a
+future retry availability time. Once the maximum attempt count is
+exhausted, the job transitions to `failed`.
+
+Expired processing leases can be reclaimed by another worker.
+Stale worker attempts cannot finalize a job after ownership has
+changed.

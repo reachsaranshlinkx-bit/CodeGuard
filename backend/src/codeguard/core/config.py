@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     openai_model: str | None = None
     openai_request_timeout_seconds: float = 30.0
     webhook_database_path: Path = Path("data/webhook_deliveries.sqlite3")
+    webhook_job_queue_backend: Literal["sqlite", "postgres"] = "sqlite"
     github_webhook_secret: SecretStr | None = None
     enable_review_publishing: bool = False
     webhook_worker_enabled: bool = False
