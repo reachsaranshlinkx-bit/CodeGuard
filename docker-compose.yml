@@ -16,8 +16,22 @@ services:
     volumes:
       - codeguard-data:/data
 
+    depends_on:
+      postgres:
+        condition: service_healthy
+
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+
+    cap_drop:
+      - ALL
+
+    pids_limit: 100
 
     init: true
     restart: unless-stopped

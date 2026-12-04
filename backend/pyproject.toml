@@ -13,6 +13,7 @@ dependencies = [
     "sqlalchemy[asyncio]>=2.0",
     "alembic>=1.13",
     "psycopg[binary]>=3.2",
+    "boto3[crt]>=1.41.0",
 ]
 
 [dependency-groups]
