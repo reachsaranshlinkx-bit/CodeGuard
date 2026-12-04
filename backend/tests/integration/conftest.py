@@ -15,11 +15,6 @@ from sqlalchemy.ext.asyncio import (
 
 from codeguard.db.database import create_database_engine
 
-# Psycopg async connections require SelectorEventLoop on Windows.
-if sys.platform == "win32":
-    asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
-
-
 EXPECTED_DATABASE = "codeguard_test"
 EXPECTED_REVISION = "7b204988907e"
 
@@ -33,6 +28,18 @@ REQUIRED_TABLES = {
     "webhook_jobs",
     "alembic_version",
 }
+
+
+def pytest_asyncio_loop_factories(config, item):
+    """Use a psycopg-compatible event loop for Windows integration tests."""
+    if sys.platform == "win32":
+        return {
+            "windows-selector": asyncio.SelectorEventLoop,
+        }
+
+    return {
+        "default": asyncio.new_event_loop,
+    }
 
 
 @pytest.fixture
