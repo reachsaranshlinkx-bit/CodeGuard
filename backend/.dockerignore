@@ -47,3 +47,6 @@ Thumbs.db
 # Private key and certificate files
 *.pem
 *.key
+
+# Temporary GitHub inspection scripts
+check_github_*.py
