@@ -2,6 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -24,12 +25,24 @@ from codeguard.ai.evidence_matching import (
     EvidenceMatchResult,
     EvidenceMatchStatus,
 )
-from codeguard.analyzers.python_ast import PythonAnalysisResult
+from codeguard.ai.execution_coordinator import AIExecutionCoordinator
+from codeguard.ai.factory import create_ai_review_provider_selection
+from codeguard.ai.mock_provider import MockAIReviewProvider
+from codeguard.ai.operation_repository import AIOperationRepository
+from codeguard.analyzers.python_ast import PythonAnalysisResult, PythonASTAnalyzer
 from codeguard.analyzers.python_risk import RiskFinding
+from codeguard.context.file_discovery import DiscoveredPythonFile
+from codeguard.context.source_snapshot import (
+    RepositoryContextBuildResult,
+    RepositorySourceFile,
+    RepositorySourceSnapshot,
+)
 from codeguard.context.symbols import (
+    FileSymbolIndex,
     RepositoryFileFailure,
     RepositorySymbolIndex,
 )
+from codeguard.core.config import Settings
 from codeguard.db.models import (
     AIReviewAssessment,
     Analysis,
@@ -39,7 +52,12 @@ from codeguard.db.models import (
     WebhookReviewDelivery,
 )
 from codeguard.db.repositories import AnalysisRepository
-from codeguard.github.schemas import GitHubPullRequest, GitHubRepository
+from codeguard.github.schemas import (
+    GitHubPullRequest,
+    GitHubPullRequestFile,
+    GitHubRepository,
+)
+from codeguard.review.review_publisher import ReviewPublisher
 from codeguard.services.analysis_lease_heartbeat import (
     AnalysisLeaseLostError,
 )
@@ -54,6 +72,7 @@ from codeguard.services.pull_request_analyzer import (
 )
 from codeguard.services.review_workflow import ReviewWorkflowService
 from codeguard.services.webhook_review_processor import WebhookReviewProcessor
+from codeguard.webhooks.schema_migrations import migrate_webhook_database
 
 pytestmark = pytest.mark.postgres
 
@@ -1443,3 +1462,249 @@ async def test_processor_retries_expired_analysis_for_same_delivery(
         assert new_analysis.status == "succeeded"
         assert new_analysis.lease_token is None
         assert new_analysis.lease_expires_at is None
+
+
+async def test_mock_ai_review_flows_through_postgres_workflow_and_dry_run_recovery(
+    review_workflow_session_factory: async_sessionmaker[AsyncSession],
+    tmp_path: Path,
+) -> None:
+    """Verify mock AI analysis, PostgreSQL persistence and dry-run recovery."""
+
+    source = "def authenticate(value):\n    return eval(value)\n"
+
+    discovered_file = DiscoveredPythonFile(
+        path="src/auth.py",
+        sha="c" * 40,
+        size_bytes=len(source.encode("utf-8")),
+    )
+
+    file_index = FileSymbolIndex(
+        discovered_file=discovered_file,
+        analysis=PythonASTAnalyzer().analyze(
+            source,
+            file_path="src/auth.py",
+        ),
+    )
+
+    context_result = RepositoryContextBuildResult(
+        symbol_index=RepositorySymbolIndex(
+            commit_sha=HEAD_SHA,
+            files=(file_index,),
+        ),
+        source_snapshot=RepositorySourceSnapshot(
+            commit_sha=HEAD_SHA,
+            files=(
+                RepositorySourceFile(
+                    discovered_file=discovered_file,
+                    source=source,
+                ),
+            ),
+        ),
+    )
+
+    class FakeRepositoryContextBuilder:
+        async def build(
+            self,
+            owner: str,
+            repo: str,
+            commit_sha: str,
+        ) -> RepositorySymbolIndex:
+            return context_result.symbol_index
+
+        async def build_with_source(
+            self,
+            owner: str,
+            repo: str,
+            commit_sha: str,
+        ) -> RepositoryContextBuildResult:
+            return context_result
+
+    class FakeGitHubClient(FakeGitHubMetadataClient):
+        async def get_all_pull_request_files(
+            self,
+            owner: str,
+            repo: str,
+            pull_number: int,
+        ) -> list[GitHubPullRequestFile]:
+            return [
+                GitHubPullRequestFile.model_validate(
+                    {
+                        "filename": "src/auth.py",
+                        "status": "modified",
+                        "additions": 1,
+                        "deletions": 1,
+                        "changes": 2,
+                        "patch": (
+                            "@@ -1,2 +1,2 @@\n"
+                            " def authenticate(value):\n"
+                            "-    return value\n"
+                            "+    return eval(value)\n"
+                        ),
+                    }
+                )
+            ]
+
+        async def get_file_content(
+            self,
+            owner: str,
+            repo: str,
+            path: str,
+            ref: str,
+        ) -> str:
+            assert path == "src/auth.py"
+            assert ref == HEAD_SHA
+            return source
+
+    candidate = AIFindingCandidate(
+        title="Potential unsafe dynamic execution",
+        severity="high",
+        confidence="high",
+        file_path="src/auth.py",
+        line_number=2,
+        problem="The function evaluates its input as code.",
+        evidence="    return eval(value)",
+        why_it_matters="Untrusted input could execute arbitrary code.",
+        suggested_fix="Replace dynamic evaluation with a safe parser.",
+        recommended_validation="Add a test for untrusted input.",
+    )
+
+    provider_selection = create_ai_review_provider_selection(
+        Settings(
+            _env_file=None,
+            environment="testing",
+            ai_provider="mock",
+        ),
+        mock_result=AIReviewResult(
+            summary="One potential security issue was assessed.",
+            findings=(candidate,),
+        ),
+        mock_profile_identity="m14-postgres-review-workflow-v1",
+    )
+
+    assert provider_selection is not None
+    assert isinstance(provider_selection.provider, MockAIReviewProvider)
+
+    provider = provider_selection.provider
+
+    # Durable AI operations use their existing SQLite repository.
+    ai_database_path = tmp_path / "m14-ai-operations.sqlite3"
+    migrate_webhook_database(ai_database_path)
+
+    operation_repository = AIOperationRepository(ai_database_path)
+
+    coordinator = AIExecutionCoordinator(
+        provider_selection=provider_selection,
+        repository=operation_repository,
+        lease_duration_seconds=60,
+    )
+
+    github = FakeGitHubClient()
+
+    analyzer = PullRequestAnalyzer(
+        github_client=github,
+        repository_context_builder=FakeRepositoryContextBuilder(),
+        ai_execution_coordinator=coordinator,
+    )
+
+    workflow = ReviewWorkflowService(
+        session_factory=review_workflow_session_factory,
+        github_client=github,
+        analyzer=analyzer,
+    )
+
+    delivery_id = "m14-mock-ai-postgres-workflow-001"
+
+    result = await workflow.execute(
+        owner=OWNER,
+        repo=REPO,
+        pull_number=PULL_NUMBER,
+        delivery_id=delivery_id,
+    )
+
+    # Verify real mock AI execution.
+    assert len(provider.reviewed_inputs) == 1
+    assert result.analysis.ai_review_result is not None
+    assert (
+        result.report.ai_review_summary == "One potential security issue was assessed."
+    )
+    assert len(result.report.ai_assessments) == 1
+
+    # Verify PostgreSQL persistence.
+    async with review_workflow_session_factory() as session:
+        analysis_record = await session.get(Analysis, result.analysis_id)
+
+        assert analysis_record is not None
+        assert analysis_record.status == "succeeded"
+        assert (
+            analysis_record.ai_review_summary
+            == "One potential security issue was assessed."
+        )
+
+        assessments = list(
+            (
+                await session.scalars(
+                    select(AIReviewAssessment).where(
+                        AIReviewAssessment.analysis_id == result.analysis_id
+                    )
+                )
+            ).all()
+        )
+
+        assert len(assessments) == 1
+        assert assessments[0].title == candidate.title
+        assert assessments[0].file_path == candidate.file_path
+        assert assessments[0].line_number == candidate.line_number
+        assert assessments[0].evidence_match_status == EvidenceMatchStatus.MATCHED.value
+
+        findings = list(
+            (
+                await session.scalars(
+                    select(Finding).where(Finding.analysis_id == result.analysis_id)
+                )
+            ).all()
+        )
+
+        assert len(findings) >= 1
+
+    # Verify dry-run publishing does not call GitHub review APIs.
+    dry_run = await ReviewPublisher(
+        github_client=github,
+        dry_run=True,
+    ).publish(result.report, result.analysis)
+
+    assert dry_run.status == "dry_run"
+    assert dry_run.comment_count >= 1
+    assert github.review_lookup_calls == []
+    assert github.created_reviews == []
+
+    # Process the same delivery again through real persisted recovery.
+    processor = WebhookReviewProcessor(
+        workflow_service=workflow,
+        github_client=github,
+        publishing_enabled=False,
+        recovery_service=PersistedReviewRecoveryService(
+            session_factory=review_workflow_session_factory,
+        ),
+    )
+
+    recovered = await processor.process(
+        owner=OWNER,
+        repo=REPO,
+        pull_number=PULL_NUMBER,
+        delivery_id=delivery_id,
+    )
+
+    assert recovered.status == "dry_run"
+
+    # Recovery must not call the mock provider a second time.
+    assert len(provider.reviewed_inputs) == 1
+
+    # Dry-run recovery must not create or look up a GitHub review.
+    assert github.review_lookup_calls == []
+    assert github.created_reviews == []
+
+    async with review_workflow_session_factory() as session:
+        analyses = list((await session.scalars(select(Analysis))).all())
+        assert len(analyses) == 1
+        assert analyses[0].id == result.analysis_id
+        assert analyses[0].status == "succeeded"
