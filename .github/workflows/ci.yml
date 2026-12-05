@@ -31,8 +31,8 @@ jobs:
     timeout-minutes: 25
 
     env:
-      CODEGUARD_DATABASE_URL: postgresql+psycopg://codeguard_app:ci-dummy-postgres-password-not-used@127.0.0.1:5434/codeguard_test
       CODEGUARD_TEST_DATABASE_URL: postgresql+psycopg://codeguard_app:ci-dummy-postgres-password-not-used@127.0.0.1:5434/codeguard_test
+
 
     defaults:
       run:
@@ -119,9 +119,13 @@ jobs:
 
       - name: Apply PostgreSQL migrations
         run: uv run alembic upgrade head
+        env:
+          CODEGUARD_DATABASE_URL: postgresql+psycopg://codeguard_app:ci-dummy-postgres-password-not-used@127.0.0.1:5434/codeguard_test
 
       - name: Verify PostgreSQL migration
         run: uv run alembic current
+        env:
+          CODEGUARD_DATABASE_URL: postgresql+psycopg://codeguard_app:ci-dummy-postgres-password-not-used@127.0.0.1:5434/codeguard_test
 
       - name: Run complete Pytest suite
         run: uv run pytest -v
