@@ -296,10 +296,17 @@ def run(args: argparse.Namespace) -> None:
     print("Local SQLite backup: verified")
     print("Local manifest: verified")
 
-    session = boto3.Session(
-        profile_name=args.profile,
-        region_name=args.region,
-    )
+    if getattr(args, "use_default_credentials", False):
+        # EC2: use the instance role through Boto3's default credential chain.
+        session = boto3.Session(
+            region_name=args.region,
+        )
+    else:
+        # Local Windows: preserve the existing named AWS profile.
+        session = boto3.Session(
+            profile_name=args.profile,
+            region_name=args.region,
+        )
 
     # Verify account before accessing the bucket.
     identity = session.client("sts").get_caller_identity()
@@ -378,6 +385,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--profile",
         default=DEFAULT_PROFILE,
+    )
+    parser.add_argument(
+        "--use-default-credentials",
+        action="store_true",
+        help=(
+            "Use the default AWS credential chain, "
+            "including EC2 instance-role credentials."
+        ),
     )
     parser.add_argument(
         "--region",

@@ -463,3 +463,34 @@ def test_resolve_manifest_rejects_manifest_outside_backup_directory(
             backup_dir,
             str(outside_manifest),
         )
+
+
+def test_uses_default_credentials_for_ec2_instance_role(
+    backup_case: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_s3 = FakeS3()
+    fake_session = FakeSession(fake_s3)
+
+    def create_session(**kwargs: Any) -> FakeSession:
+        # EC2 mode must not request the local Windows profile.
+        assert kwargs == {
+            "region_name": "ap-south-1",
+        }
+        return fake_session
+
+    monkeypatch.setattr(
+        uploader.boto3,
+        "Session",
+        create_session,
+    )
+
+    backup_case["args"].use_default_credentials = True
+
+    uploader.run(backup_case["args"])
+
+    # All three backup files must be uploaded.
+    assert len(fake_s3.uploads) == 3
+
+    # The manifest must be uploaded last.
+    assert fake_s3.uploads[-1][1].endswith(".json")
