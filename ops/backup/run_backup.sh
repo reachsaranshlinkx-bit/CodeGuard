@@ -1,4 +1,3 @@
-
 #!/usr/bin/env bash
 
 set -Eeuo pipefail
@@ -7,6 +6,8 @@ set -Eeuo pipefail
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd -P)"
 BACKEND_DIR="$REPO_ROOT/backend"
+# Run Docker Compose commands from the repository root.
+cd "$REPO_ROOT"
 
 BACKUP_RUNNER="$SCRIPT_DIR/backup_codeguard.py"
 S3_UPLOADER="$SCRIPT_DIR/upload_to_s3.py"
