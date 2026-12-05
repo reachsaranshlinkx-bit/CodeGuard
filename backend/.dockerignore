@@ -1,31 +1,52 @@
 
-# Virtual environments
-.venv/
-**/.venv/
-
-# Environment variables and secrets
+# Environment files and secrets
 .env
 .env.*
-!.env.example
+
+# Python virtual environments
+.venv/
+venv/
+env/
 
 # Python cache
-__pycache__/
+**/__pycache__/
 *.py[cod]
+*.pyo
 
-# Testing
+# Test and lint caches
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
 .coverage
+.coverage.*
 htmlcov/
+
+# Tests are not required in the production image
 tests/
+
+# Local databases and application data
+data/
+*.sqlite
+*.sqlite3
+*.db
+
+# Logs
+*.log
+
+# Build artifacts
+build/
+dist/
+*.egg-info/
+
+# Editor and operating-system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Private key and certificate files
+*.pem
+*.key
 
 # Temporary GitHub inspection scripts
 check_github_*.py
-security_test_fixture.py
-
-# Git
-.git/
-
-# Local SQLite database
-data/
