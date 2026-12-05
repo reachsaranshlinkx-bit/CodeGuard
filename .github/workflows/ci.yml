@@ -128,7 +128,8 @@ jobs:
           CODEGUARD_DATABASE_URL: postgresql+psycopg://codeguard_app:ci-dummy-postgres-password-not-used@127.0.0.1:5434/codeguard_test
 
       - name: Run complete Pytest suite
-        run: uv run pytest -v
+        working-directory: .
+        run: uv run --project backend pytest backend/tests -v
 
       # Validate the API Docker image and health endpoint.
 
