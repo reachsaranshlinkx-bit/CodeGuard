@@ -16,9 +16,6 @@ from codeguard.ai.operation_repository import AIOperationRepository
 from codeguard.api.v1.health import router as health_router
 from codeguard.api.v1.reviews import router as reviews_router
 from codeguard.api.v1.webhooks import router as webhooks_router
-from codeguard.context.repository_context_builder import (
-    RepositoryContextBuilder,
-)
 from codeguard.core.config import Settings, get_settings
 from codeguard.core.logging_config import configure_logging
 from codeguard.db.database import create_database_engine, create_session_factory
@@ -32,6 +29,10 @@ from codeguard.services.webhook_job_worker import WebhookJobWorker
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
 )
+from codeguard.services.webhook_worker_runtime import (
+    build_webhook_job_worker,
+    run_webhook_worker,
+)
 from codeguard.webhooks.async_queue import (
     SQLiteWebhookJobQueueAdapter,
 )
@@ -43,31 +44,6 @@ from codeguard.webhooks.postgres_queue import (
 from codeguard.webhooks.schema_migrations import migrate_webhook_database
 
 logger = logging.getLogger(__name__)
-
-
-async def run_webhook_worker(
-    *,
-    worker: WebhookJobWorker,
-    poll_interval_seconds: int,
-    stop_event: asyncio.Event,
-) -> None:
-    """Poll the queue and process available webhook jobs."""
-
-    while not stop_event.is_set():
-        try:
-            job_claimed = await worker.run_once()
-        except Exception:
-            logger.exception("webhook_worker_iteration_failed")
-            job_claimed = False
-
-        if not job_claimed:
-            try:
-                await asyncio.wait_for(
-                    stop_event.wait(),
-                    timeout=poll_interval_seconds,
-                )
-            except TimeoutError:
-                continue
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -150,45 +126,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             stop_event = asyncio.Event()
 
             provider_selection = create_ai_review_provider_selection(app_settings)
-            ai_execution_coordinator = (
-                AIExecutionCoordinator(
-                    provider_selection=provider_selection,
-                    repository=app.state.ai_operation_repository,
-                )
-                if provider_selection is not None
-                else None
-            )
-
-            analyzer = PullRequestAnalyzer(
-                github_client=github_client,
-                repository_context_builder=RepositoryContextBuilder(
-                    github_client,
-                ),
-                ai_execution_coordinator=ai_execution_coordinator,
-            )
-
-            workflow_service = ReviewWorkflowService(
-                session_factory=session_factory,
-                github_client=github_client,
-                analyzer=analyzer,
-            )
-
-            recovery_service = PersistedReviewRecoveryService(
-                session_factory=session_factory,
-            )
-
-            processor = WebhookReviewProcessor(
-                workflow_service=workflow_service,
-                recovery_service=recovery_service,
-                github_client=github_client,
-                publishing_enabled=app_settings.enable_review_publishing,
-            )
-
-            worker = WebhookJobWorker(
+            worker = build_webhook_job_worker(
+                settings=app_settings,
                 queue=app.state.webhook_job_queue_port,
-                processor=processor,
-                max_attempts=app_settings.webhook_worker_max_attempts,
-                retry_delay_seconds=app_settings.webhook_worker_retry_delay_seconds,
+                session_factory=session_factory,
+                github_client=github_client,
+                operation_repository=app.state.ai_operation_repository,
+                provider_selection=provider_selection,
+                coordinator_factory=AIExecutionCoordinator,
+                analyzer_factory=PullRequestAnalyzer,
+                workflow_service_factory=ReviewWorkflowService,
+                recovery_service_factory=PersistedReviewRecoveryService,
+                processor_factory=WebhookReviewProcessor,
+                worker_factory=WebhookJobWorker,
             )
 
             app.state.webhook_worker = worker
