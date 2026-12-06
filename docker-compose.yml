@@ -12,6 +12,8 @@ services:
 
     environment:
       CODEGUARD_WEBHOOK_DATABASE_PATH: /data/webhook_deliveries.sqlite3
+      CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND: postgres
+      CODEGUARD_WEBHOOK_WORKER_ENABLED: "false"
 
     volumes:
       - codeguard-data:/data
@@ -49,6 +51,50 @@ services:
       timeout: 5s
       retries: 3
       start_period: 10s
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    container_name: codeguard-worker
+
+    # Override the Dockerfile's default Uvicorn command.
+    command: ["python", "-m", "codeguard.worker"]
+
+    env_file:
+      - ./backend/.env
+
+    environment:
+      CODEGUARD_WEBHOOK_DATABASE_PATH: /data/webhook_deliveries.sqlite3
+      CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND: postgres
+      CODEGUARD_WEBHOOK_WORKER_ENABLED: "true"
+
+    volumes:
+      - codeguard-data:/data
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+
+    cap_drop:
+      - ALL
+
+    pids_limit: 100
+
+    init: true
+    restart: unless-stopped
+
+    # Allow an active review to finish after SIGTERM.
+    stop_grace_period: 120s
+
+    security_opt:
+      - no-new-privileges:true
 
   postgres:
     image: postgres:16-alpine
