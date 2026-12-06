@@ -39,7 +39,7 @@ type SignalHandler = (
     Callable[[int, FrameType | None], Any] | int | signal.Handlers | None
 )
 
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("codeguard.worker")
 
 
 def validate_worker_settings(settings: Settings) -> None:

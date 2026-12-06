@@ -131,7 +131,10 @@ jobs:
         working-directory: .
         run: uv run --project backend pytest backend/tests -v
 
-      # Validate the API Docker image and health endpoint.
+      - name: Apply application PostgreSQL migrations
+        run: uv run alembic upgrade head
+        env:
+          CODEGUARD_DATABASE_URL: postgresql+psycopg://codeguard_app:ci-dummy-postgres-password-not-used@127.0.0.1:5434/codeguard
 
       - name: Build and start Docker containers
         working-directory: .
@@ -142,10 +145,38 @@ jobs:
             --wait \
             --wait-timeout 90
 
+      - name: Verify dedicated worker startup
+        working-directory: .
+        run: |
+          test "$(docker inspect --format='{{.State.Status}}' codeguard-worker)" = "running"
+          test "$(docker inspect --format='{{.RestartCount}}' codeguard-worker)" = "0"
+
+          docker compose exec -T worker python -c "
+          from codeguard.core.config import Settings
+          from codeguard.worker import validate_worker_settings
+
+          settings = Settings(_env_file=None)
+          validate_worker_settings(settings)
+
+          assert settings.webhook_database_path.as_posix() == '/data/webhook_deliveries.sqlite3'
+
+          print('Dedicated webhook worker configuration is valid.')
+          "
+
+          api_volume="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' codeguard-api)"
+          worker_volume="$(docker inspect --format='{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' codeguard-worker)"
+
+          test -n "$api_volume"
+          test "$api_volume" = "$worker_volume"
+
+          echo "API and worker share volume: $api_volume"
+
+          docker compose logs --no-color --tail=80 worker
+
       - name: Test API health endpoint
         working-directory: .
         run: |
-          curl --fail --show-error --retry 5 \
+          curl --fail --show-error --retry 10 \
             --retry-connrefused \
             --retry-delay 2 \
             http://127.0.0.1:8000/health
@@ -153,7 +184,7 @@ jobs:
       - name: Show Docker logs on failure
         if: failure()
         working-directory: .
-        run: docker compose logs --no-color api postgres || true
+        run: docker compose logs --no-color api worker postgres || true
 
       - name: Stop Docker containers
         if: always()
