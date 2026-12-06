@@ -5,7 +5,7 @@ import logging
 import signal
 from collections.abc import Callable
 from types import FrameType
-from typing import Any, TypeAlias
+from typing import Any
 
 from sqlalchemy import text
 
@@ -35,8 +35,7 @@ from codeguard.services.webhook_worker_runtime import (
 from codeguard.webhooks.postgres_queue import PostgresWebhookJobQueueAdapter
 from codeguard.webhooks.schema_migrations import migrate_webhook_database
 
-
-SignalHandler: TypeAlias = (
+type SignalHandler = (
     Callable[[int, FrameType | None], Any] | int | signal.Handlers | None
 )
 
