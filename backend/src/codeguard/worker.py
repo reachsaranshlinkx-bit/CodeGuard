@@ -4,6 +4,8 @@ import asyncio
 import logging
 import signal
 from types import FrameType
+from collections.abc import Callable
+from typing import Any
 
 from sqlalchemy import text
 
@@ -56,10 +58,10 @@ def validate_worker_settings(settings: Settings) -> None:
 
 def install_shutdown_handlers(
     stop_event: asyncio.Event,
-) -> dict[signal.Signals, object]:
+) -> dict[signal.Signals, SignalHandler]:
     """Install SIGINT and SIGTERM handlers for graceful shutdown."""
 
-    previous_handlers: dict[signal.Signals, object] = {}
+    previous_handlers: dict[signal.Signals, SignalHandler] = {}
 
     def request_shutdown(
         signum: int,
@@ -87,7 +89,7 @@ def install_shutdown_handlers(
 
 
 def restore_shutdown_handlers(
-    previous_handlers: dict[signal.Signals, object],
+    previous_handlers: dict[signal.Signals, SignalHandler],
 ) -> None:
     """Restore the process's original signal handlers."""
 
