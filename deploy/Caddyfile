@@ -1,0 +1,13 @@
+{$CODEGUARD_DOMAIN} {
+	# GitHub webhooks must reach FastAPI directly.
+	@github_webhook path /api/v1/webhooks/github
+
+	handle @github_webhook {
+		reverse_proxy api:8000
+	}
+
+	# All other application requests go to Next.js.
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

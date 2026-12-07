@@ -1,0 +1,219 @@
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    env_file:
+      - ./deploy/staging/postgres.env
+    volumes:
+      - staging-postgres-data:/var/lib/postgresql/data
+    networks:
+      - data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+
+  migrate:
+    image: codeguard-backend:staging
+
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    env_file:
+      - ./deploy/staging/backend.env
+
+    command: ["alembic", "upgrade", "head"]
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    networks:
+      - data
+
+    restart: "no"
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+
+    cap_drop:
+      - ALL
+
+    pids_limit: 100
+
+    security_opt:
+      - no-new-privileges:true
+
+  api:
+    image: codeguard-backend:staging
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    env_file:
+      - ./deploy/staging/backend.env
+    environment:
+      CODEGUARD_WEBHOOK_DATABASE_PATH: /data/webhook_deliveries.sqlite3
+      CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND: postgres
+      CODEGUARD_WEBHOOK_WORKER_ENABLED: "false"
+    volumes:
+      - staging-runtime-data:/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    expose:
+      - "8000"
+    networks:
+      - edge
+      - data
+      - egress
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    cap_drop:
+      - ALL
+    pids_limit: 100
+    init: true
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+
+  worker:
+    image: codeguard-backend:staging
+
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+
+    command: ["python", "-m", "codeguard.worker"]
+
+    env_file:
+      - ./deploy/staging/backend.env
+
+    environment:
+      CODEGUARD_WEBHOOK_DATABASE_PATH: /data/webhook_deliveries.sqlite3
+      CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND: postgres
+      CODEGUARD_WEBHOOK_WORKER_ENABLED: "true"
+
+    volumes:
+      - staging-runtime-data:/data
+
+    depends_on:
+      api:
+        condition: service_healthy
+
+    networks:
+      - data
+      - egress
+
+    read_only: true
+
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+
+    cap_drop:
+      - ALL
+
+    pids_limit: 100
+
+    init: true
+
+    restart: unless-stopped
+
+    stop_grace_period: 120s
+
+    security_opt:
+      - no-new-privileges:true
+
+
+  frontend:
+    image: codeguard-frontend:staging
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    env_file:
+      - ./deploy/staging/frontend.env
+    depends_on:
+      api:
+        condition: service_healthy
+    expose:
+      - "3000"
+    networks:
+      - edge
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    pids_limit: 100
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    env_file:
+      - ./deploy/staging/caddy.env
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    ports:
+      - "${CADDY_HTTP_PUBLISH:-127.0.0.1:8080:80}"
+      - "${CADDY_HTTPS_PUBLISH:-127.0.0.1:8443:443}"
+      - "${CADDY_HTTPS_UDP_PUBLISH:-127.0.0.1:8443:443/udp}"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - staging-caddy-data:/data
+      - staging-caddy-config:/config
+    networks:
+      - edge
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+
+networks:
+  edge:
+    driver: bridge
+
+  data:
+    driver: bridge
+    internal: true
+
+  egress:
+    driver: bridge
+
+volumes:
+  staging-postgres-data:
+  staging-runtime-data:
+  staging-caddy-data:
+  staging-caddy-config:

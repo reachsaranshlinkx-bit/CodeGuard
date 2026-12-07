@@ -89,6 +89,33 @@ jobs:
       - name: Validate Docker Compose
         working-directory: .
         run: docker compose config --quiet
+      - name: Create staging environment files for CI validation
+        working-directory: .
+        run: |
+          cp deploy/staging/backend.env.example deploy/staging/backend.env
+          cp deploy/staging/frontend.env.example deploy/staging/frontend.env
+          cp deploy/staging/postgres.env.example deploy/staging/postgres.env
+          cp deploy/staging/caddy.env.example deploy/staging/caddy.env
+          cp deploy/staging/compose.env.example deploy/staging/compose.env
+
+      - name: Validate staging Docker Compose
+        working-directory: .
+        run: |
+          docker compose \
+            --project-name codeguard-staging \
+            --env-file deploy/staging/compose.env \
+            --file docker-compose.staging.yml \
+            config --quiet
+
+      - name: Validate Caddy configuration
+        working-directory: .
+        run: |
+          docker run --rm \
+            --entrypoint caddy \
+            --env CODEGUARD_DOMAIN=:80 \
+            --volume "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
+            caddy:2.11.9-alpine \
+            validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
       - name: Check Ruff linting
         run: uv run ruff check src tests
@@ -194,6 +221,11 @@ jobs:
         run: |
           docker compose down --volumes --remove-orphans
           rm -f backend/.env backend/.env.postgres
+          rm -f deploy/staging/backend.env
+          rm -f deploy/staging/frontend.env
+          rm -f deploy/staging/postgres.env
+          rm -f deploy/staging/caddy.env
+          rm -f deploy/staging/compose.env
   frontend-quality:
     name: Frontend Quality and Tests
     runs-on: ubuntu-latest

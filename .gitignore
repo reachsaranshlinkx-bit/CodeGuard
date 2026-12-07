@@ -38,3 +38,6 @@ backend/data/
 backend/check_github_*.py
 # Local runtime SQLite databases
 /data/*.sqlite3*
+
+# Local staging environment files containing credentials
+deploy/staging/*.env
