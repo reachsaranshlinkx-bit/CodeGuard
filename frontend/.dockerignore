@@ -1,0 +1,27 @@
+
+# Dependencies
+node_modules
+
+# Next.js generated files
+.next
+out
+
+# Environment files - never include secrets in the image
+.env*
+
+# Git and editor files
+.git
+.vscode
+
+# Test output
+coverage
+test-results
+playwright-report
+
+# TypeScript generated output
+*.tsbuildinfo
+
+# Logs
+npm-debug.log*
+pnpm-debug.log*
+*.log

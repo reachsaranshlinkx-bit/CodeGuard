@@ -246,3 +246,6 @@ jobs:
 
       - name: Build frontend
         run: pnpm build
+
+      - name: Build production frontend Docker image
+        run: docker build --tag codeguard-frontend:ci --file Dockerfile .
