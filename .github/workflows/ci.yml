@@ -197,7 +197,7 @@ jobs:
   frontend-quality:
     name: Frontend Quality and Tests
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     defaults:
       run:
@@ -229,8 +229,14 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Install Playwright Chromium and system dependencies
+        run: pnpm exec playwright install --with-deps chromium
+
       - name: Run frontend tests
         run: pnpm test
+
+      - name: Run Playwright end-to-end tests
+        run: pnpm test:e2e
 
       - name: Run ESLint
         run: pnpm lint
