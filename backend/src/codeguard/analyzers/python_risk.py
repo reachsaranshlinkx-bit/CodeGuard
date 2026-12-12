@@ -16,6 +16,7 @@ class RiskFinding:
     file_path: str
     lineno: int
     cwe: str
+    evidence: str = ""
 
 
 @dataclass(slots=True)
@@ -153,10 +154,11 @@ class _LocalBindingCollector(ast.NodeVisitor):
 class _PythonRiskVisitor(ast.NodeVisitor):
     """Detect selected security-sensitive Python operations."""
 
-    def __init__(self, file_path: str) -> None:
+    def __init__(self, file_path: str, source: str) -> None:
         self.file_path = file_path
+        self.source = source
         self.findings: list[RiskFinding] = []
-        self._scopes: list[_Scope] = [_Scope(kind="module")]
+        self._scopes = [_Scope(kind="module")]
 
     def _bind_name(
         self,
@@ -248,6 +250,16 @@ class _PythonRiskVisitor(ast.NodeVisitor):
     ) -> None:
         """Add a structured risk finding."""
 
+        evidence = ast.get_source_segment(self.source, node)
+
+        if evidence is None:
+            evidence = ast.unparse(node)
+
+        evidence = evidence.strip()
+
+        if len(evidence) > 1000:
+            evidence = evidence[:997] + "..."
+
         self.findings.append(
             RiskFinding(
                 rule_id=rule_id,
@@ -256,6 +268,7 @@ class _PythonRiskVisitor(ast.NodeVisitor):
                 file_path=self.file_path,
                 lineno=node.lineno,
                 cwe=cwe,
+                evidence=evidence,
             )
         )
 
@@ -855,7 +868,7 @@ class PythonRiskAnalyzer:
             filename=file_path,
         )
 
-        visitor = _PythonRiskVisitor(file_path)
+        visitor = _PythonRiskVisitor(file_path, source)
         visitor.visit(tree)
 
         return tuple(visitor.findings)

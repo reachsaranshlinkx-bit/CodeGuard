@@ -46,7 +46,7 @@ def _enrich_finding(finding: RiskFinding) -> ReviewFinding:
         file_path=finding.file_path,
         line_number=finding.lineno,
         cwe=rule.cwe,
-        evidence=finding.message,
+        evidence=finding.evidence or finding.message,
         remediation=rule.remediation,
         references=rule.references,
     )

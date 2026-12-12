@@ -4,6 +4,11 @@ services:
     image: postgres:16-alpine
     env_file:
       - ./deploy/staging/postgres.env
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+
+    secrets:
+      - postgres_password
     volumes:
       - staging-postgres-data:/var/lib/postgresql/data
     networks:
@@ -30,6 +35,9 @@ services:
 
     env_file:
       - ./deploy/staging/backend.env
+
+    secrets:
+      - CODEGUARD_DATABASE_URL
 
     command: ["alembic", "upgrade", "head"]
 
@@ -62,6 +70,12 @@ services:
       dockerfile: Dockerfile
     env_file:
       - ./deploy/staging/backend.env
+    secrets:
+      - CODEGUARD_DATABASE_URL
+      - CODEGUARD_API_KEY
+      - CODEGUARD_GITHUB_TOKEN
+      - CODEGUARD_IDENTITY_SECRET
+      - CODEGUARD_GITHUB_WEBHOOK_SECRET
     environment:
       CODEGUARD_WEBHOOK_DATABASE_PATH: /data/webhook_deliveries.sqlite3
       CODEGUARD_WEBHOOK_JOB_QUEUE_BACKEND: postgres
@@ -112,6 +126,9 @@ services:
 
     env_file:
       - ./deploy/staging/backend.env
+    secrets:
+      - CODEGUARD_DATABASE_URL
+      - CODEGUARD_GITHUB_TOKEN
 
     environment:
       CODEGUARD_WEBHOOK_DATABASE_PATH: /data/webhook_deliveries.sqlite3
@@ -156,6 +173,11 @@ services:
       dockerfile: Dockerfile
     env_file:
       - ./deploy/staging/frontend.env
+    secrets:
+      - AUTH_SECRET
+      - AUTH_GITHUB_SECRET
+      - CODEGUARD_API_KEY
+      - CODEGUARD_IDENTITY_SECRET
     depends_on:
       api:
         condition: service_healthy
@@ -168,7 +190,7 @@ services:
         - CMD
         - node
         - -e
-        - "fetch('http://127.0.0.1:3000/').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+        - "fetch('http://127.0.0.1:3000/login').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
       interval: 30s
       timeout: 5s
       retries: 3
@@ -217,3 +239,28 @@ volumes:
   staging-runtime-data:
   staging-caddy-data:
   staging-caddy-config:
+
+secrets:
+  postgres_password:
+    file: ./deploy/staging/secrets/postgres_password
+
+  CODEGUARD_DATABASE_URL:
+    file: ./deploy/staging/secrets/CODEGUARD_DATABASE_URL
+
+  CODEGUARD_API_KEY:
+    file: ./deploy/staging/secrets/CODEGUARD_API_KEY
+
+  CODEGUARD_GITHUB_TOKEN:
+    file: ./deploy/staging/secrets/CODEGUARD_GITHUB_TOKEN
+
+  CODEGUARD_GITHUB_WEBHOOK_SECRET:
+    file: ./deploy/staging/secrets/CODEGUARD_GITHUB_WEBHOOK_SECRET
+
+  AUTH_SECRET:
+    file: ./deploy/staging/secrets/AUTH_SECRET
+
+  AUTH_GITHUB_SECRET:
+    file: ./deploy/staging/secrets/AUTH_GITHUB_SECRET
+
+  CODEGUARD_IDENTITY_SECRET:
+    file: ./deploy/staging/secrets/CODEGUARD_IDENTITY_SECRET

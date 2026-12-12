@@ -353,3 +353,20 @@ def test_class_match_preserves_outer_imported_alias() -> None:
     findings = analyze(source)
 
     assert [finding.rule_id for finding in findings] == ["PY002"]
+
+
+def test_risk_analyzer_preserves_source_expression_as_evidence() -> None:
+    source = (
+        "import pickle\n"
+        "\n"
+        "\n"
+        "def load_payload(payload):\n"
+        "    return pickle.loads(payload)\n"
+    )
+
+    findings = analyze(source)
+
+    assert len(findings) == 1
+    assert findings[0].rule_id == "PY003"
+    assert findings[0].evidence == "pickle.loads(payload)"
+    assert findings[0].lineno == 5
