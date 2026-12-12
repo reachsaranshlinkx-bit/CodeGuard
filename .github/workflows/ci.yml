@@ -29,7 +29,6 @@ on:
       - "README.md"
       - "docs/**"
       - ".github/workflows/ci.yml"
-      - "docs/**"
 
   workflow_dispatch:
 
