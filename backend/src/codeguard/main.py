@@ -14,6 +14,7 @@ from codeguard.ai.factory import (
 )
 from codeguard.ai.operation_repository import AIOperationRepository
 from codeguard.api.v1.health import router as health_router
+from codeguard.api.v1.history import router as history_router
 from codeguard.api.v1.reviews import router as reviews_router
 from codeguard.api.v1.webhooks import router as webhooks_router
 from codeguard.core.config import Settings, get_settings
@@ -229,6 +230,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(health_router)
     app.include_router(reviews_router)
+    app.include_router(history_router)
     app.include_router(webhooks_router)
 
     logger.info(

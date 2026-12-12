@@ -16,6 +16,10 @@ from codeguard.ai.evidence_matching import (
 from codeguard.analyzers.python_ast import PythonAnalysisResult
 from codeguard.analyzers.python_risk import RiskFinding
 from codeguard.api.dependencies import get_review_workflow_service
+from codeguard.api.identity import (
+    GitHubPrincipal,
+    require_github_identity,
+)
 from codeguard.context.symbols import (
     RepositoryFileFailure,
     RepositorySymbolIndex,
@@ -37,6 +41,13 @@ API_PAYLOAD = {
 }
 
 API_KEY = "test-codeguard-api-key-for-integration-tests"
+
+TEST_PRINCIPAL = GitHubPrincipal(
+    github_user_id="123456789",
+    github_login="test-user",
+)
+
+TEST_IDENTITY_SECRET = "test-identity-secret-value-at-least-32"
 
 API_HEADERS = {
     "X-CodeGuard-API-Key": API_KEY,
@@ -115,7 +126,10 @@ class FakeReviewWorkflowService:
     ) -> None:
         self.error = error
         self.analysis = analysis
+
         self.calls: list[tuple[str, str, int]] = []
+
+        self.identity_calls: list[tuple[str, str | None, str | None, str | None]] = []
 
     async def execute(
         self,
@@ -123,8 +137,21 @@ class FakeReviewWorkflowService:
         owner: str,
         repo: str,
         pull_number: int,
+        trigger_source: str,
+        requester_github_user_id: str | None = None,
+        requester_github_login: str | None = None,
+        delivery_id: str | None = None,
     ) -> ReviewWorkflowResult:
         self.calls.append((owner, repo, pull_number))
+
+        self.identity_calls.append(
+            (
+                trigger_source,
+                requester_github_user_id,
+                requester_github_login,
+                delivery_id,
+            )
+        )
 
         if self.error is not None:
             raise self.error
@@ -146,9 +173,11 @@ def create_test_client(
     app = create_app(
         settings=Settings(  # type: ignore[call-arg]
             _env_file=None,
+            identity_secret=SecretStr(TEST_IDENTITY_SECRET),
             api_key=SecretStr(API_KEY),
         )
     )
+    app.dependency_overrides[require_github_identity] = lambda: TEST_PRINCIPAL
 
     app.dependency_overrides[get_review_workflow_service] = lambda: workflow_service
 
@@ -187,6 +216,9 @@ def test_review_endpoint_returns_structured_report() -> None:
         assert finding["line_number"] == 2
         assert finding["cwe"] == "CWE-95"
 
+        assert workflow_service.identity_calls == [
+            ("manual", "123456789", "test-user", None)
+        ]
         assert workflow_service.calls == [("octocat", "CodeGuard", 42)]
     finally:
         app.dependency_overrides.clear()

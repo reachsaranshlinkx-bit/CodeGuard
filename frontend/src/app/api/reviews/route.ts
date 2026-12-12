@@ -1,5 +1,8 @@
-
+import { auth } from "../../../auth";
+import { isAllowedGitHubLogin } from "../../../lib/authz";
 import { NextResponse } from "next/server";
+import { readServerSecret } from "../../../lib/server-secrets";
+import { createCodeGuardIdentityToken } from "../../../lib/codeguard-identity";
 
 export const runtime = "nodejs";
 
@@ -12,8 +15,61 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export async function POST(request: Request) {
+  // Verify that the request has an authenticated session.
+  const session = await auth();
+
+  if (!session?.user) {
+    return NextResponse.json(
+      { detail: "Authentication required." },
+      { status: 401 },
+    );
+  }
+
+  if (!isAllowedGitHubLogin(session.user.githubLogin)) {
+    return NextResponse.json(
+      { detail: "You are not authorized to access CodeGuard." },
+      { status: 403 },
+    );
+  }
+  const githubUserId = session.user.githubUserId;
+  const githubLogin = session.user.githubLogin;
+
+  if (
+    typeof githubUserId !== "string" ||
+    !githubUserId.trim()
+  ) {
+    return NextResponse.json(
+      { detail: "GitHub identity is missing. Please sign in again." },
+      { status: 401 },
+    );
+  }
+
+  let identityToken: string;
+
+  try {
+    identityToken = await createCodeGuardIdentityToken({
+      githubUserId,
+      githubLogin,
+    });
+  } catch {
+    return NextResponse.json(
+      { detail: "CodeGuard identity signing is not configured." },
+      { status: 500 },
+    );
+  }
+  // Only authorized requests may continue to the backend.
   const baseUrl = process.env.CODEGUARD_API_BASE_URL?.trim();
-  const apiKey = process.env.CODEGUARD_API_KEY;
+
+  let apiKey: string | undefined;
+
+  try {
+    apiKey = readServerSecret("CODEGUARD_API_KEY");
+  } catch {
+    return NextResponse.json(
+      { detail: "CodeGuard backend configuration is invalid." },
+      { status: 500 },
+    );
+  }
 
   if (!baseUrl || !apiKey?.trim()) {
     return NextResponse.json(
@@ -74,8 +130,12 @@ export async function POST(request: Request) {
 
     const parsedUrl = new URL(endpoint);
 
-    if (!["http:", "https:"].includes(parsedUrl.protocol)) {
-      throw new Error("Unsupported protocol.");
+    if (
+      !["http:", "https:"].includes(parsedUrl.protocol) ||
+      parsedUrl.username ||
+      parsedUrl.password
+    ) {
+      throw new Error("Unsupported backend URL.");
     }
   } catch {
     return NextResponse.json(
@@ -90,6 +150,7 @@ export async function POST(request: Request) {
       headers: {
         "Content-Type": "application/json",
         "X-CodeGuard-API-Key": apiKey,
+        "X-CodeGuard-Identity": identityToken,
       },
       body: JSON.stringify({
         owner,

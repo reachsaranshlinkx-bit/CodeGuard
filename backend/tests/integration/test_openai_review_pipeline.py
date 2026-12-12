@@ -274,6 +274,9 @@ class AnalyzerWorkflowAdapter:
         owner: str,
         repo: str,
         pull_number: int,
+        trigger_source: str,
+        requester_github_user_id: str | None = None,
+        requester_github_login: str | None = None,
         delivery_id: str | None = None,
     ) -> SimpleNamespace:
         analysis = await self._analyzer.analyze(

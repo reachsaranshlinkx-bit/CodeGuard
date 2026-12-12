@@ -66,6 +66,7 @@ class WebhookReviewProcessor:
             owner=owner,
             repo=repo,
             pull_number=pull_number,
+            trigger_source="webhook",
             delivery_id=delivery_id,
         )
 

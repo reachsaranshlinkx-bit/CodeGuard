@@ -100,6 +100,9 @@ class ReviewWorkflowService:
         owner: str,
         repo: str,
         pull_number: int,
+        trigger_source: Literal["manual", "webhook", "system"],
+        requester_github_user_id: str | None = None,
+        requester_github_login: str | None = None,
         delivery_id: str | None = None,
     ) -> ReviewWorkflowResult:
         """Execute a pull request review and persist its complete result."""
@@ -236,6 +239,9 @@ class ReviewWorkflowService:
                     repository_name=github_repository.name,
                     pull_request_title=github_pull_request.title,
                     pull_request_html_url=str(github_pull_request.html_url),
+                    requester_github_user_id=requester_github_user_id,
+                    requester_github_login=requester_github_login,
+                    trigger_source=trigger_source,
                 )
                 claimed_analysis = await analysis_repository.claim_for_execution(
                     analysis_record.id,
