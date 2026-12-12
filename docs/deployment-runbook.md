@@ -11,6 +11,8 @@ The staging environment is separate from the development Compose stack.
 The current configuration uses local-only dummy credentials and HTTP.
 It must not be exposed to the public internet.
 
+For the current portfolio target, local Docker Compose is the required deployment mode. Public hosting, a paid VPS, a public domain and a cloud subscription are not required. This runbook is for local staging and integration validation only.
+
 ## 2. Application Services
 
 | Service | Responsibility |
@@ -200,8 +202,7 @@ staging-runtime-data
 
 A complete backup strategy must protect both stores.
 
-Backup frequency, retention, off-site storage, backup verification and
-tested restoration are required before production approval.
+The repository includes backup creation and optional S3 upload scripts. They are operator-run utilities; this local staging Compose stack does not schedule them. Configure off-site backups and test restoration only if a separate public production deployment is approved.
 
 Backup and restore procedures must be tested in an isolated environment
 before being used for production recovery.
@@ -230,7 +231,7 @@ The current local staging configuration:
 
 It is for local integration testing only.
 
-## 15. Production Acceptance
+## 15. Optional Public Production Acceptance (outside current portfolio scope)
 
 Production deployment requires:
 
