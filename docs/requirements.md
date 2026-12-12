@@ -3,7 +3,7 @@
 
 - **Document status:** Requirements baseline updated through M20.3.
 - **Architecture baseline:** See `docs/architecture.md`.
-- **Next review:** Production deployment and operational readiness.
+- **Next review:** Reproducible local setup, final validation and portfolio presentation.
 
 ---
 
