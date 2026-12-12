@@ -1,8 +1,9 @@
 
 # CodeGuard — Software Requirements Specification
 
-- **Document status:** Initial requirements draft.
-- **Next review:** Architecture design.
+- **Document status:** Requirements baseline updated through M20.3.
+- **Architecture baseline:** See `docs/architecture.md`.
+- **Next review:** Production deployment and operational readiness.
 
 ---
 
@@ -291,5 +292,65 @@ The MVP is complete when:
 
 ---
 
-**Document status:** Initial requirements draft.  
-**Next review:** Architecture design.
+## 11. Implementation Status — M19.4 and M20.3
+
+### Authentication and Authorization
+
+Implemented:
+
+- GitHub OAuth authentication using Auth.js.
+- Server-side approved GitHub username allowlist.
+- Verified numeric GitHub user identity.
+- Short-lived signed frontend-to-backend identity assertions.
+- Backend signature, issuer, audience and expiry validation.
+- Protected manual review API.
+
+### Review Ownership and History
+
+Implemented:
+
+- Requester ownership for manually initiated analyses.
+- User-scoped review history listing.
+- User-scoped analysis detail retrieval.
+- Cross-user access rejection.
+- Explicit trigger-source classification.
+- Unowned webhook, system and legacy analyses.
+
+### Secret Management
+
+Implemented:
+
+- Docker staging secret integration.
+- Backend mounted-secret configuration.
+- Frontend server-side secret loading.
+- Explicit server-only boundaries.
+- Git exclusion of private staging secrets.
+
+### Automated Verification
+
+The completed implementation was validated with:
+
+- Backend unit and integration tests.
+- Frontend Vitest tests.
+- Playwright end-to-end tests.
+- Ruff and MyPy.
+- ESLint and TypeScript.
+- Next.js production build.
+- GitHub Actions backend and frontend CI.
+- Local Docker staging smoke tests.
+
+### Remaining Operational Requirements
+
+Production deployment is not yet complete.
+
+Remaining work includes:
+
+- Public production hosting.
+- Production domain and HTTPS configuration.
+- Production database backup automation.
+- Tested database restoration.
+- Production monitoring and alerting.
+- Production deployment automation.
+- Production security and access-control review.
+
+Local staging success must not be treated as evidence that production deployment is complete.
