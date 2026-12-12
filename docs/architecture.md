@@ -2,7 +2,7 @@
 # CodeGuard — System Architecture
 
 - **Document status:** Architecture baseline updated through M20.3.
-- **Architecture review:** Pending production deployment architecture review.
+- **Architecture review:** Pending final local reproducibility and portfolio walkthrough review; public production deployment is outside the current acceptance target.
 - **Current implementation:** M19.4 staging security foundation and M20.3 GitHub identity-scoped review history, built on the earlier M11.3 PostgreSQL webhook queue.
 
 ---
