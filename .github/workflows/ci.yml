@@ -9,6 +9,13 @@ on:
       - "backend/**"
       - "frontend/**"
       - "docker-compose.yml"
+      - "docker-compose.staging.yml"
+      - "deploy/**"
+      - "ops/**"
+      - "README.md"
+      - ".gitignore"
+      - ".gitattributes"
+      - "docs/**"
       - ".github/workflows/ci.yml"
 
   pull_request:
@@ -18,8 +25,14 @@ on:
       - "backend/**"
       - "frontend/**"
       - "docker-compose.yml"
-      - ".github/workflows/ci.yml"
+      - "docker-compose.staging.yml"
+      - "deploy/**"
+      - "ops/**"
+      - "README.md"
+      - ".gitignore"
+      - ".gitattributes"
       - "docs/**"
+      - ".github/workflows/ci.yml"
 
   workflow_dispatch:
 

@@ -1,36 +1,81 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://github.com/vercel/next.js/tree/canary/packages/create-next-app).
+# CodeGuard frontend
 
-## Getting Started
+The CodeGuard frontend is a Next.js application that provides the authenticated developer dashboard, GitHub pull request review submission and requester-scoped review history.
 
-First, run the development server:
+## Responsibilities
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
+- GitHub OAuth authentication through Auth.js.
+- Server-side approved-GitHub-user allowlist.
+- Server-side proxy from Next.js to the FastAPI backend.
+- Short-lived signed GitHub identity assertions for backend requests.
+- Review submission, report display and saved review history.
+- Runtime validation of backend responses before rendering.
+
+Backend API credentials and identity-signing secrets must remain server-side. Never expose them through `NEXT_PUBLIC_*` variables.
+
+## Prerequisites
+
+- Node.js 22.
+- Corepack.
+- pnpm 12.15.0.
+- A running CodeGuard backend API at `http://localhost:8000`.
+- A GitHub OAuth App configured for local development.
+
+## Local setup
+
+From the repository root:
+
+```powershell
+Copy-Item .\frontend\.env.example .\frontend\.env.local
+Set-Location .\frontend
+
+corepack enable
+corepack prepare pnpm@12.15.0 --activate
+pnpm install --frozen-lockfile
 pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Configure `.env.local` before starting the app:
 
-You can start editing the page by modifying `app/page.js`. The page auto-updates as you edit the file.
+| Variable | Purpose |
+|---|---|
+| `AUTH_GITHUB_ID` | GitHub OAuth client ID |
+| `AUTH_GITHUB_SECRET` | GitHub OAuth client secret |
+| `AUTH_SECRET` | Auth.js session secret |
+| `AUTH_URL` | Local application URL, normally `http://localhost:3000` |
+| `AUTH_TRUST_HOST` | Set to `true` for local trusted-host operation |
+| `CODEGUARD_ALLOWED_GITHUB_USERS` | Comma-separated approved GitHub logins |
+| `CODEGUARD_API_BASE_URL` | Backend URL reachable by the Next.js server |
+| `CODEGUARD_API_KEY` | Must match the backend API key |
+| `CODEGUARD_IDENTITY_SECRET` | Must match the backend identity secret |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Set the GitHub OAuth callback URL to `http://localhost:3000/api/auth/callback/github`. For local host-based development, set `CODEGUARD_API_BASE_URL=http://localhost:8000`. In Docker staging, the corresponding internal address is `http://api:8000`.
 
-## Learn More
+The `AUTH_SECRET`, `AUTH_GITHUB_SECRET`, `CODEGUARD_API_KEY` and `CODEGUARD_IDENTITY_SECRET` values are sensitive. Never commit `.env.local`.
 
-To learn more about Next.js, take a look at the following resources:
+## Commands
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```powershell
+pnpm dev
+pnpm test
+pnpm test:e2e
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm build
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Playwright E2E tests use a synthetic Auth.js session. Before running them locally, set a temporary test secret in the parent PowerShell session:
 
-## Deploy on Vercel
+```powershell
+$env:AUTH_SECRET = [Convert]::ToHexString(
+    [Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
+).ToLowerInvariant()
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+pnpm test:e2e
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Remove-Item Env:\AUTH_SECRET
+```
+
+The Playwright configuration supplies fake OAuth client values and a synthetic test identity; it does not use a real GitHub OAuth account.
+
+For complete application setup, refer to the [root README](../README.md) and [deployment runbook](../docs/deployment-runbook.md).

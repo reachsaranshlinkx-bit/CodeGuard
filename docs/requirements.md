@@ -3,7 +3,7 @@
 
 - **Document status:** Requirements baseline updated through M20.3.
 - **Architecture baseline:** See `docs/architecture.md`.
-- **Next review:** Production deployment and operational readiness.
+- **Next review:** Reproducible local setup, final validation and portfolio presentation.
 
 ---
 
@@ -354,3 +354,8 @@ Remaining work includes:
 - Production security and access-control review.
 
 Local staging success must not be treated as evidence that production deployment is complete.
+
+
+## Portfolio Deployment Scope — December 12, 2026
+
+For the current portfolio acceptance target, public hosting, a paid VPS, a public domain and a production subscription are not required. The delivery target is reproducible local Docker Compose execution, local PostgreSQL and worker processing, the local frontend/staging workflow, and successful GitHub Actions validation. The operational items above remain prerequisites only if a future public production deployment is separately approved; they do not block portfolio completion. Local staging validation must still be described as local staging, not public production.
