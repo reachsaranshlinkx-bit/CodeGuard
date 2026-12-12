@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal
 from uuid import UUID
@@ -5,7 +6,23 @@ from uuid import UUID
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from codeguard.db.models import Analysis
+from codeguard.db.models import Analysis, Finding, PullRequest
+
+AnalysisTriggerSource = Literal[
+    "manual",
+    "webhook",
+    "system",
+    "legacy",
+]
+
+
+@dataclass(frozen=True, slots=True)
+class AnalysisHistoryRecord:
+    """A compact historical analysis entry."""
+
+    analysis: Analysis
+    pull_number: int
+    finding_count: int
 
 
 class AnalysisRepository:
@@ -17,10 +34,114 @@ class AnalysisRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
+    @staticmethod
+    def _validate_github_user_id(value: object) -> None:
+        """Validate a numeric GitHub user ID."""
+
+        if (
+            not isinstance(value, str)
+            or not value.isascii()
+            or not value.isdecimal()
+            or not 1 <= len(value) <= 20
+            or value.startswith("0")
+        ):
+            raise ValueError("Invalid GitHub user ID.")
+
     async def get_by_id(self, analysis_id: UUID) -> Analysis | None:
         """Retrieve an analysis by its internal UUID."""
 
         return await self._session.get(Analysis, analysis_id)
+
+    async def get_by_id_for_requester(
+        self,
+        analysis_id: UUID,
+        *,
+        requester_github_user_id: str,
+    ) -> Analysis | None:
+        """Retrieve an analysis only when it belongs to the requester."""
+
+        if not isinstance(analysis_id, UUID):
+            raise ValueError("analysis_id must be a UUID.")
+
+        self._validate_github_user_id(requester_github_user_id)
+
+        statement = select(Analysis).where(
+            Analysis.id == analysis_id,
+            Analysis.requester_github_user_id == requester_github_user_id,
+        )
+
+        result = await self._session.execute(statement)
+
+        return result.scalar_one_or_none()
+
+    async def list_recent_for_requester(
+        self,
+        *,
+        requester_github_user_id: str,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[AnalysisHistoryRecord], int]:
+        """List recent analyses belonging only to the requester."""
+
+        self._validate_github_user_id(requester_github_user_id)
+
+        if limit < 1:
+            raise ValueError("limit must be greater than zero.")
+
+        if offset < 0:
+            raise ValueError("offset cannot be negative.")
+
+        count_statement = select(func.count(Analysis.id)).where(
+            Analysis.requester_github_user_id == requester_github_user_id
+        )
+
+        statement = (
+            select(
+                Analysis,
+                PullRequest.number,
+                (
+                    select(func.count(Finding.id))
+                    .where(Finding.analysis_id == Analysis.id)
+                    .correlate(Analysis)
+                    .scalar_subquery()
+                ).label("finding_count"),
+            )
+            .join(
+                PullRequest,
+                PullRequest.id == Analysis.pull_request_id,
+            )
+            .where(Analysis.requester_github_user_id == requester_github_user_id)
+        )
+
+        if status is not None:
+            count_statement = count_statement.where(Analysis.status == status)
+            statement = statement.where(Analysis.status == status)
+
+        count_result = await self._session.execute(count_statement)
+        total = int(count_result.scalar_one())
+
+        statement = (
+            statement.order_by(
+                Analysis.created_at.desc(),
+                Analysis.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+
+        result = await self._session.execute(statement)
+
+        records = [
+            AnalysisHistoryRecord(
+                analysis=analysis,
+                pull_number=int(pull_number),
+                finding_count=int(finding_count),
+            )
+            for analysis, pull_number, finding_count in result.all()
+        ]
+
+        return records, total
 
     async def get_by_pull_request(
         self,
@@ -76,6 +197,66 @@ class AnalysisRepository:
 
         return result.scalar_one_or_none()
 
+    async def list_recent(
+        self,
+        *,
+        status: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[AnalysisHistoryRecord], int]:
+        """List recent analyses with PR numbers and finding counts."""
+
+        if limit < 1:
+            raise ValueError("limit must be greater than zero.")
+
+        if offset < 0:
+            raise ValueError("offset cannot be negative.")
+
+        count_statement = select(func.count(Analysis.id))
+
+        statement = select(
+            Analysis,
+            PullRequest.number,
+            (
+                select(func.count(Finding.id))
+                .where(Finding.analysis_id == Analysis.id)
+                .correlate(Analysis)
+                .scalar_subquery()
+            ).label("finding_count"),
+        ).join(
+            PullRequest,
+            PullRequest.id == Analysis.pull_request_id,
+        )
+
+        if status is not None:
+            count_statement = count_statement.where(Analysis.status == status)
+            statement = statement.where(Analysis.status == status)
+
+        count_result = await self._session.execute(count_statement)
+        total = int(count_result.scalar_one())
+
+        statement = (
+            statement.order_by(
+                Analysis.created_at.desc(),
+                Analysis.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
+
+        result = await self._session.execute(statement)
+
+        records = [
+            AnalysisHistoryRecord(
+                analysis=analysis,
+                pull_number=int(pull_number),
+                finding_count=int(finding_count),
+            )
+            for analysis, pull_number, finding_count in result.all()
+        ]
+
+        return records, total
+
     async def create(
         self,
         *,
@@ -87,8 +268,17 @@ class AnalysisRepository:
         pull_request_title: str,
         pull_request_html_url: str,
         repository_context: dict[str, object] | None = None,
+        requester_github_user_id: str | None = None,
+        requester_github_login: str | None = None,
+        trigger_source: AnalysisTriggerSource = "legacy",
     ) -> Analysis:
         """Create a new queued analysis."""
+
+        self._validate_requester_identity(
+            trigger_source=trigger_source,
+            requester_github_user_id=requester_github_user_id,
+            requester_github_login=requester_github_login,
+        )
 
         analysis = Analysis(
             pull_request_id=pull_request_id,
@@ -101,6 +291,9 @@ class AnalysisRepository:
             status="queued",
             started_at=None,
             completed_at=None,
+            requester_github_user_id=requester_github_user_id,
+            requester_github_login=requester_github_login,
+            trigger_source=trigger_source,
             files_analyzed=0,
             files_with_unavailable_mapping=[],
             repository_context=repository_context,
@@ -462,3 +655,39 @@ class AnalysisRepository:
         await self._session.flush()
 
         return analysis
+
+    @staticmethod
+    def _validate_requester_identity(
+        *,
+        trigger_source: AnalysisTriggerSource,
+        requester_github_user_id: str | None,
+        requester_github_login: str | None,
+    ) -> None:
+        """Validate the relationship between trigger source and requester."""
+
+        allowed_sources = {"manual", "webhook", "system", "legacy"}
+
+        if trigger_source not in allowed_sources:
+            raise ValueError("Invalid analysis trigger source.")
+
+        if (requester_github_user_id is None) != (requester_github_login is None):
+            raise ValueError("Requester GitHub ID and login must be supplied together.")
+
+        if trigger_source == "manual":
+            if requester_github_user_id is None or requester_github_login is None:
+                raise ValueError("Manual analyses require a requester identity.")
+        elif requester_github_user_id is not None:
+            raise ValueError("Only manual analyses can have a requester identity.")
+
+        if requester_github_user_id is not None:
+            AnalysisRepository._validate_github_user_id(requester_github_user_id)
+
+        if requester_github_login is not None:
+            if (
+                not isinstance(requester_github_login, str)
+                or not requester_github_login.isascii()
+                or not requester_github_login
+                or len(requester_github_login) > 39
+                or requester_github_login != requester_github_login.lower()
+            ):
+                raise ValueError("Invalid GitHub login.")
