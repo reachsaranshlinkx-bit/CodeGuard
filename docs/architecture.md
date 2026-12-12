@@ -779,3 +779,8 @@ M20.3 was merged into main through PR #82.
 The backend unit tests, PostgreSQL integration tests, frontend tests, Playwright tests, static checks and production frontend build passed.
 
 Local staging authentication, review submission, history persistence and analysis detail were smoke-tested.
+
+
+## Portfolio Delivery Decision — December 12, 2026
+
+Public production hosting is not a requirement for the current portfolio acceptance target. The supported presentation and validation baseline is local Docker Compose, local PostgreSQL and the dedicated worker, the local Next.js frontend or local staging stack, and GitHub Actions CI. The production deployment milestone remains a documented future option, not an outstanding requirement that blocks portfolio completion. Do not describe the application as publicly hosted or production deployed.
