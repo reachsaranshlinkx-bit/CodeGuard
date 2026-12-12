@@ -297,3 +297,17 @@ A staging deployment is accepted only when:
 - Browser E2E tests pass.
 - Database backup and restoration are verified.
 - Production credentials are not exposed in browser responses or Git.
+
+
+## 13. Current Portfolio Deployment Decision
+
+The current CodeGuard portfolio delivery target does not require public production hosting, a paid VPS, a public domain or a cloud subscription.
+
+The expected deployment evidence is:
+
+- Reproducible local Docker Compose execution for API, worker and PostgreSQL.
+- Local Next.js frontend execution and the existing local staging Compose stack.
+- GitHub Actions validation for backend, frontend, PostgreSQL integration and Docker startup.
+- Documented local setup, environment configuration and safe shutdown procedures.
+
+The public HTTPS topology described earlier in this document is a reference architecture for a separately approved future production release. It is not the current deployed topology. Do not claim public production availability, scheduled production backups or production monitoring unless those are independently configured and verified.
