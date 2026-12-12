@@ -295,6 +295,7 @@ async def test_persisted_review_recovery_reconstructs_completed_workflow(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     assert workflow_result.analysis_id is not None
@@ -360,6 +361,7 @@ async def test_processor_publishes_completed_review_recovered_from_postgres(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     assert original_result.analysis_id is not None
@@ -449,6 +451,7 @@ async def test_recovery_rejects_running_analysis_with_incomplete_lease_metadata(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     assert original_result.analysis_id is not None
@@ -514,6 +517,7 @@ async def test_processor_rejects_duplicate_for_active_lease(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     assert original_result.analysis_id is not None
@@ -590,6 +594,7 @@ async def test_workflow_persists_webhook_delivery_association(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     async with review_workflow_session_factory() as session:
@@ -607,6 +612,10 @@ async def test_workflow_persists_webhook_delivery_association(
 
         assert analysis_record is not None
         assert analysis_record.status == "succeeded"
+
+        assert analysis_record.trigger_source == "webhook"
+        assert analysis_record.requester_github_user_id is None
+        assert analysis_record.requester_github_login is None
 
 
 async def test_invalid_delivery_id_rolls_back_workflow_creation(
@@ -632,6 +641,7 @@ async def test_invalid_delivery_id_rolls_back_workflow_creation(
             repo=REPO,
             pull_number=PULL_NUMBER,
             delivery_id="x" * 256,
+            trigger_source="webhook",
         )
 
     # The analyzer must not execute because the initial transaction failed.
@@ -673,6 +683,7 @@ async def test_persisted_recovery_fails_expired_lease(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     assert original_result.analysis_id is not None
@@ -734,6 +745,7 @@ async def test_successful_workflow_persists_database_records(
     )
 
     result = await service.execute(
+        trigger_source="system",
         owner=OWNER,
         repo=REPO,
         pull_number=PULL_NUMBER,
@@ -770,6 +782,9 @@ async def test_successful_workflow_persists_database_records(
         assert analysis_record is not None
         assert analysis_record.pull_request_id == pull_request.id
         assert analysis_record.status == "succeeded"
+        assert analysis_record.trigger_source == "system"
+        assert analysis_record.requester_github_user_id is None
+        assert analysis_record.requester_github_login is None
         assert analysis_record.started_at is not None
         assert analysis_record.completed_at is not None
         assert analysis_record.files_analyzed == 1
@@ -797,6 +812,39 @@ async def test_successful_workflow_persists_database_records(
         assert all(item.analysis_id == result.analysis_id for item in finding_records)
 
 
+async def test_manual_workflow_persists_requester_identity(
+    review_workflow_session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """Persist the authenticated GitHub identity for a manual review."""
+
+    github = FakeGitHubMetadataClient()
+    fake_analyzer = FakePullRequestAnalyzer(make_analysis())
+
+    service = ReviewWorkflowService(
+        session_factory=review_workflow_session_factory,
+        github_client=github,
+        analyzer=cast(PullRequestAnalyzer, fake_analyzer),
+    )
+
+    result = await service.execute(
+        owner=OWNER,
+        repo=REPO,
+        pull_number=PULL_NUMBER,
+        trigger_source="manual",
+        requester_github_user_id="123456789",
+        requester_github_login="example-user",
+    )
+
+    async with review_workflow_session_factory() as session:
+        analysis_record = await session.get(Analysis, result.analysis_id)
+
+        assert analysis_record is not None
+        assert analysis_record.status == "succeeded"
+        assert analysis_record.trigger_source == "manual"
+        assert analysis_record.requester_github_user_id == "123456789"
+        assert analysis_record.requester_github_login == "example-user"
+
+
 async def test_existing_repository_and_pull_request_are_updated(
     review_workflow_session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
@@ -813,6 +861,7 @@ async def test_existing_repository_and_pull_request_are_updated(
 
     # First review creates the repository and pull request.
     first_result = await service.execute(
+        trigger_source="system",
         owner=OWNER,
         repo=REPO,
         pull_number=PULL_NUMBER,
@@ -827,6 +876,7 @@ async def test_existing_repository_and_pull_request_are_updated(
 
     # Second review should update the existing records.
     second_result = await service.execute(
+        trigger_source="system",
         owner=OWNER,
         repo=REPO,
         pull_number=PULL_NUMBER,
@@ -896,6 +946,7 @@ async def test_incomplete_repository_context_marks_analysis_partial(
     )
 
     result = await service.execute(
+        trigger_source="system",
         owner=OWNER,
         repo=REPO,
         pull_number=PULL_NUMBER,
@@ -975,6 +1026,7 @@ async def test_workflow_persists_ai_review_assessments(
     )
 
     result = await service.execute(
+        trigger_source="system",
         owner=OWNER,
         repo=REPO,
         pull_number=PULL_NUMBER,
@@ -1039,6 +1091,7 @@ async def test_analyzer_failure_marks_analysis_failed(
 
     with pytest.raises(RuntimeError, match="Synthetic analyzer failure"):
         await service.execute(
+            trigger_source="system",
             owner=OWNER,
             repo=REPO,
             pull_number=PULL_NUMBER,
@@ -1134,6 +1187,7 @@ async def test_workflow_renews_lease_while_analyzer_is_running(
         owner=OWNER,
         repo=REPO,
         pull_number=PULL_NUMBER,
+        trigger_source="system",
     )
 
     assert len(renewed_expiries) >= 1
@@ -1214,6 +1268,7 @@ async def test_workflow_cancels_analyzer_when_lease_ownership_is_lost(
                 owner=OWNER,
                 repo=REPO,
                 pull_number=PULL_NUMBER,
+                trigger_source="system",
             ),
             timeout=10,
         )
@@ -1263,6 +1318,7 @@ async def test_analyzer_cancellation_marks_analysis_cancelled(
             owner=OWNER,
             repo=REPO,
             pull_number=PULL_NUMBER,
+            trigger_source="system",
         )
 
     async with review_workflow_session_factory() as session:
@@ -1345,6 +1401,7 @@ async def test_completion_failure_rolls_back_findings_and_ai_assessments(
             owner=OWNER,
             repo=REPO,
             pull_number=PULL_NUMBER,
+            trigger_source="system",
         )
 
     # Check the final database state after the failed transaction.
@@ -1387,6 +1444,7 @@ async def test_processor_retries_expired_analysis_for_same_delivery(
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     assert original_result.analysis_id is not None
@@ -1619,6 +1677,7 @@ async def test_mock_ai_review_flows_through_postgres_workflow_and_dry_run_recove
         repo=REPO,
         pull_number=PULL_NUMBER,
         delivery_id=delivery_id,
+        trigger_source="webhook",
     )
 
     # Verify real mock AI execution.

@@ -122,6 +122,7 @@ async def test_processor_respects_publishing_setting(
         owner="octocat",
         repo="CodeGuard",
         pull_number=42,
+        trigger_source="webhook",
         delivery_id=None,
     )
 
@@ -282,6 +283,7 @@ async def test_processor_passes_ai_assessment_report_to_publisher(
         owner="octocat",
         repo="CodeGuard",
         pull_number=42,
+        trigger_source="webhook",
         delivery_id=None,
     )
 
@@ -425,6 +427,7 @@ async def test_processor_runs_workflow_when_recovery_returns_none(
         owner="octocat",
         repo="CodeGuard",
         pull_number=42,
+        trigger_source="webhook",
         delivery_id="delivery-new-001",
     )
 

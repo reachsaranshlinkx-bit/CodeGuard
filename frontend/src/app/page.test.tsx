@@ -1,14 +1,35 @@
+import {
+  afterEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+} from "@testing-library/react";
+
 import userEvent from "@testing-library/user-event";
+import { signOut } from "next-auth/react";
 
-import Home from "./page";
+import DashboardClient from "./dashboard-client";
+
+vi.mock("next-auth/react", () => ({
+  signOut: vi.fn().mockResolvedValue(undefined),
+}));
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
+
+const mockUser = {
+  name: "Test User",
+  githubLogin: "test-approved-user",
+};
 
 const mockReport = {
   owner: "reachsaranshlinkx-bit",
@@ -33,8 +54,23 @@ const mockReport = {
 };
 
 describe("CodeGuard dashboard", () => {
+  it("signs out the authenticated user", async () => {
+  const user = userEvent.setup();
+
+  render(<DashboardClient user={mockUser} />);
+
+  await user.click(
+    screen.getByRole("button", {
+      name: /sign out/i,
+    }),
+  );
+
+  expect(signOut).toHaveBeenCalledWith({
+    redirectTo: "/login",
+  });
+});
   it("renders the dashboard and PR form", () => {
-    render(<Home />);
+    render(<DashboardClient user={mockUser} />);
 
     expect(
       screen.getByRole("heading", {
@@ -68,7 +104,7 @@ describe("CodeGuard dashboard", () => {
 
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<Home />);
+    render(<DashboardClient user={mockUser} />);
 
     await user.type(
       screen.getByLabelText(/pull request number/i),
@@ -104,20 +140,49 @@ describe("CodeGuard dashboard", () => {
 
     expect(screen.getByText("c509316")).toBeInTheDocument();
   });
-
   it("displays a backend error when the review request fails", async () => {
     const user = userEvent.setup();
 
-    const fetchMock = vi.fn().mockResolvedValue({
-      ok: false,
-      json: async () => ({
-        detail: "GitHub access denied.",
-      }),
-    });
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL) => {
+        const url = String(input);
+
+        // The history request should succeed with an empty result.
+        if (url.startsWith("/api/reviews/history")) {
+          return new Response(
+            JSON.stringify({
+              items: [],
+              total: 0,
+              limit: 10,
+              offset: 0,
+            }),
+            {
+              status: 200,
+              headers: {
+                "Content-Type": "application/json",
+              },
+            },
+          );
+        }
+
+        // The PR review request should return the expected error.
+        return new Response(
+          JSON.stringify({
+            detail: "GitHub access denied.",
+          }),
+          {
+            status: 401,
+            headers: {
+              "Content-Type": "application/json",
+            },
+          },
+        );
+      },
+    );
 
     vi.stubGlobal("fetch", fetchMock);
 
-    render(<Home />);
+    render(<DashboardClient user={mockUser} />);
 
     await user.type(
       screen.getByLabelText(/pull request number/i),
@@ -132,6 +197,13 @@ describe("CodeGuard dashboard", () => {
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "GitHub access denied.",
+    );
+
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/reviews",
+      expect.objectContaining({
+        method: "POST",
+      }),
     );
   });
 });

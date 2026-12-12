@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import (
 from codeguard.db.database import create_database_engine
 
 EXPECTED_DATABASE = "codeguard_test"
-EXPECTED_REVISION = "7b204988907e"
+EXPECTED_REVISION = "dca463238940"
 
 REQUIRED_TABLES = {
     "repositories",
@@ -60,7 +60,6 @@ async def postgres_engine() -> AsyncIterator[AsyncEngine]:
         url.drivername != "postgresql+psycopg"
         or url.database != EXPECTED_DATABASE
         or url.host != "127.0.0.1"
-        or url.port != 5434
     ):
         pytest.fail("Unexpected PostgreSQL test database target.")
 

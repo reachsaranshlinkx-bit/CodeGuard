@@ -49,6 +49,38 @@ class Analysis(
             name="status",
         ),
         CheckConstraint(
+            "trigger_source IN ('manual', 'webhook', 'system', 'legacy')",
+            name="trigger_source",
+        ),
+        CheckConstraint(
+            """
+            (
+                requester_github_user_id IS NULL
+                AND requester_github_login IS NULL
+            )
+            OR (
+                requester_github_user_id IS NOT NULL
+                AND requester_github_login IS NOT NULL
+            )
+            """,
+            name="requester_identity_pair",
+        ),
+        CheckConstraint(
+            """
+            (
+                trigger_source = 'manual'
+                AND requester_github_user_id IS NOT NULL
+                AND requester_github_login IS NOT NULL
+            )
+            OR (
+                trigger_source IN ('webhook', 'system', 'legacy')
+                AND requester_github_user_id IS NULL
+                AND requester_github_login IS NULL
+            )
+            """,
+            name="trigger_source_identity",
+        ),
+        CheckConstraint(
             """
             prepared_review_comments IS NULL
             OR jsonb_typeof(prepared_review_comments) = 'array'
@@ -126,6 +158,12 @@ class Analysis(
             "ix_analyses_pull_request_id_head_sha",
             "pull_request_id",
             "head_sha",
+        ),
+        Index(
+            "ix_analyses_requester_created_at",
+            "requester_github_user_id",
+            text("created_at DESC"),
+            postgresql_where=text("requester_github_user_id IS NOT NULL"),
         ),
     )
 
@@ -246,4 +284,20 @@ class Analysis(
     pull_request: Mapped[PullRequest] = relationship(
         "PullRequest",
         back_populates="analyses",
+    )
+
+    requester_github_user_id: Mapped[str | None] = mapped_column(
+        String(20),
+        nullable=True,
+    )
+
+    requester_github_login: Mapped[str | None] = mapped_column(
+        String(39),
+        nullable=True,
+    )
+
+    trigger_source: Mapped[str] = mapped_column(
+        String(16),
+        nullable=False,
+        default="legacy",
     )

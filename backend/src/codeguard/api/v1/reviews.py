@@ -10,6 +10,10 @@ from codeguard.api.dependencies import (
     get_review_workflow_service,
     require_api_key,
 )
+from codeguard.api.identity import (
+    GitHubPrincipal,
+    require_github_identity,
+)
 from codeguard.context.symbols import RepositorySymbolIndex
 from codeguard.core.config import Settings, get_settings
 from codeguard.github.client import GitHubClient
@@ -83,6 +87,10 @@ async def create_review(
         ReviewWorkflowService,
         Depends(get_review_workflow_service),
     ],
+    principal: Annotated[
+        GitHubPrincipal,
+        Depends(require_github_identity),
+    ],
 ) -> ReviewResponse:
     """Analyze a GitHub pull request and return a structured report."""
 
@@ -91,6 +99,9 @@ async def create_review(
             owner=request.owner,
             repo=request.repo,
             pull_number=request.pull_number,
+            trigger_source="manual",
+            requester_github_user_id=principal.github_user_id,
+            requester_github_login=principal.github_login,
         )
 
         analysis = workflow_result.analysis

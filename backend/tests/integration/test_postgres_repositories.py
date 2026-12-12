@@ -95,6 +95,31 @@ async def _create_analysis(
     )
 
 
+async def _create_owned_analysis(
+    session: AsyncSession,
+    pull_request_id: UUID,
+    *,
+    requester_github_user_id: str,
+    requester_github_login: str,
+) -> Analysis:
+    """Create a manual analysis belonging to a GitHub user."""
+
+    return await AnalysisRepository(session).create(
+        pull_request_id=pull_request_id,
+        head_sha=_new_sha(),
+        base_sha=_new_sha(),
+        repository_owner_login="octocat",
+        repository_name="CodeGuard",
+        pull_request_title="Ownership isolation test",
+        pull_request_html_url=(
+            f"https://github.com/octocat/CodeGuard/pull/{uuid4().int % 1_000_000}"
+        ),
+        trigger_source="manual",
+        requester_github_user_id=requester_github_user_id,
+        requester_github_login=requester_github_login,
+    )
+
+
 def _review_finding(
     *,
     fingerprint: str | None = None,
@@ -1683,3 +1708,89 @@ async def test_analysis_repository_rejects_termination_before_started_at(
 
     assert analysis.status == "running"
     assert analysis.lease_token == lease_token
+
+
+async def test_analysis_repository_scopes_history_and_detail_to_requester(
+    postgres_session: AsyncSession,
+) -> None:
+    user_a_id = "123456789"
+    user_b_id = "987654321"
+
+    repository_id = await _create_repository(postgres_session)
+    pull_request_id = await _create_pull_request(
+        postgres_session,
+        repository_id,
+    )
+
+    analyses = AnalysisRepository(postgres_session)
+
+    # Create two analyses belonging to User A.
+    user_a_analysis_1 = await _create_owned_analysis(
+        postgres_session,
+        pull_request_id,
+        requester_github_user_id=user_a_id,
+        requester_github_login="user-a",
+    )
+
+    user_a_analysis_2 = await _create_owned_analysis(
+        postgres_session,
+        pull_request_id,
+        requester_github_user_id=user_a_id,
+        requester_github_login="user-a",
+    )
+
+    # Create one analysis belonging to User B.
+    user_b_analysis = await _create_owned_analysis(
+        postgres_session,
+        pull_request_id,
+        requester_github_user_id=user_b_id,
+        requester_github_login="user-b",
+    )
+
+    # Also create an unowned legacy analysis.
+    await _create_analysis(postgres_session, pull_request_id)
+
+    # Check User A's history.
+    user_a_records, user_a_total = await analyses.list_recent_for_requester(
+        requester_github_user_id=user_a_id,
+    )
+
+    assert user_a_total == 2
+    assert {record.analysis.id for record in user_a_records} == {
+        user_a_analysis_1.id,
+        user_a_analysis_2.id,
+    }
+
+    # Check User B's history.
+    user_b_records, user_b_total = await analyses.list_recent_for_requester(
+        requester_github_user_id=user_b_id,
+    )
+
+    assert user_b_total == 1
+    assert {record.analysis.id for record in user_b_records} == {user_b_analysis.id}
+
+    # User A can access their own analysis.
+    user_a_detail = await analyses.get_by_id_for_requester(
+        user_a_analysis_1.id,
+        requester_github_user_id=user_a_id,
+    )
+
+    assert user_a_detail is not None
+    assert user_a_detail.id == user_a_analysis_1.id
+
+    # User A must not access User B's analysis.
+    foreign_detail = await analyses.get_by_id_for_requester(
+        user_b_analysis.id,
+        requester_github_user_id=user_a_id,
+    )
+
+    assert foreign_detail is None
+
+    # User B can access their own analysis.
+    user_b_detail = await analyses.get_by_id_for_requester(
+        user_b_analysis.id,
+        requester_github_user_id=user_b_id,
+    )
+
+    assert user_b_detail is not None
+    assert user_b_detail.id == user_b_analysis.id

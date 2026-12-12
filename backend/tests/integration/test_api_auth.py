@@ -6,6 +6,10 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from codeguard.api.dependencies import get_review_workflow_service
+from codeguard.api.identity import (
+    GitHubPrincipal,
+    require_github_identity,
+)
 from codeguard.core.config import Settings
 from codeguard.github.exceptions import GitHubNotFoundError
 from codeguard.main import create_app
@@ -19,6 +23,13 @@ API_PAYLOAD = {
     "pull_number": 42,
 }
 
+TEST_PRINCIPAL = GitHubPrincipal(
+    github_user_id="123456789",
+    github_login="test-user",
+)
+
+TEST_IDENTITY_SECRET = "test-identity-secret-value-at-least-32"
+
 
 class AnalyzerProbe:
     """Track whether an authenticated request reaches the review workflow."""
@@ -28,9 +39,14 @@ class AnalyzerProbe:
 
     async def execute(
         self,
+        *,
         owner: str,
         repo: str,
         pull_number: int,
+        trigger_source: str,
+        requester_github_user_id: str | None = None,
+        requester_github_login: str | None = None,
+        delivery_id: str | None = None,
     ) -> Any:
         self.calls += 1
 
@@ -45,6 +61,7 @@ def create_test_client(
 ) -> tuple[TestClient, AnalyzerProbe, Any]:
     settings_kwargs: dict[str, Any] = {
         "_env_file": None,
+        "identity_secret": SecretStr(TEST_IDENTITY_SECRET),
     }
 
     if api_key is not None:
@@ -56,7 +73,7 @@ def create_test_client(
     app = create_app(settings=settings)
 
     app.dependency_overrides[get_review_workflow_service] = lambda: analyzer
-
+    app.dependency_overrides[require_github_identity] = lambda: TEST_PRINCIPAL
     return TestClient(app), analyzer, app
 
 

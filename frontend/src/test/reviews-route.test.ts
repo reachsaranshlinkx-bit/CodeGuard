@@ -1,3 +1,4 @@
+// @vitest-environment node
 
 import {
   afterEach,
@@ -8,7 +9,14 @@ import {
   vi,
 } from "vitest";
 
+import { auth } from "../auth";
 import { POST } from "../app/api/reviews/route";
+
+vi.mock("../auth", () => ({
+  auth: vi.fn(),
+}));
+
+const authMock = vi.mocked(auth);
 
 function createRequest(body: string): Request {
   return new Request("http://localhost:3000/api/reviews", {
@@ -30,6 +38,24 @@ function createValidPayload() {
 
 describe("POST /api/reviews", () => {
   beforeEach(() => {
+    // Reset the Auth.js mock for every test.
+    authMock.mockReset();
+
+    // Default test user: authenticated and approved.
+    authMock.mockResolvedValue({
+      user: {
+        githubUserId: "987654321",
+        githubLogin: "test-approved-user",
+      },
+    } as never);
+
+    // Configure the approved-user allowlist for every test.
+    vi.stubEnv(
+      "CODEGUARD_ALLOWED_GITHUB_USERS",
+      "test-approved-user",
+    );
+
+    // Configure the backend for every test.
     vi.stubEnv(
       "CODEGUARD_API_BASE_URL",
       "http://127.0.0.1:8000",
@@ -39,9 +65,15 @@ describe("POST /api/reviews", () => {
       "CODEGUARD_API_KEY",
       "test-only-api-key",
     );
+
+    vi.stubEnv(
+      "CODEGUARD_IDENTITY_SECRET",
+      "test-identity-secret-value-at-least-32",
+    );
   });
 
   afterEach(() => {
+    authMock.mockReset();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
   });
@@ -61,7 +93,9 @@ describe("POST /api/reviews", () => {
   });
 
   it("returns 400 for invalid JSON", async () => {
-    const response = await POST(createRequest("{invalid-json"));
+    const response = await POST(
+      createRequest("{invalid-json"),
+    );
 
     expect(response.status).toBe(400);
 
@@ -89,63 +123,62 @@ describe("POST /api/reviews", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-it("forwards a valid request with the API key server-side", async () => {
-  const upstreamPayload = {
-    owner: "reachsaranshlinkx-bit",
-    repo: "CodeGuard",
-    pull_number: 72,
-    title: "Test review",
-  };
+  it("forwards a valid request with the API key server-side", async () => {
+    const upstreamPayload = {
+      owner: "reachsaranshlinkx-bit",
+      repo: "CodeGuard",
+      pull_number: 72,
+      title: "Test review",
+    };
 
-  const fetchMock = vi.fn().mockResolvedValue(
-    new Response(JSON.stringify(upstreamPayload), {
-      status: 200,
-      headers: {
-        "Content-Type": "application/json",
-      },
-    }),
-  );
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify(upstreamPayload), {
+        status: 200,
+        headers: {
+          "Content-Type": "application/json",
+        },
+      }),
+    );
 
-  vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("fetch", fetchMock);
 
-  const response = await POST(
-    createRequest(JSON.stringify(createValidPayload())),
-  );
+    const response = await POST(
+      createRequest(JSON.stringify(createValidPayload())),
+    );
 
-  expect(response.status).toBe(200);
+    expect(response.status).toBe(200);
 
-  // Read the response body only once.
-  const responseBody: unknown = await response.json();
+    const responseBody: unknown = await response.json();
 
-  expect(responseBody).toEqual(upstreamPayload);
-  expect(fetchMock).toHaveBeenCalledOnce();
+    expect(responseBody).toEqual(upstreamPayload);
+    expect(fetchMock).toHaveBeenCalledOnce();
 
-  const [url, options] = fetchMock.mock.calls[0] as [
-    string,
-    RequestInit,
-  ];
+    const [url, options] = fetchMock.mock.calls[0] as [
+      string,
+      RequestInit,
+    ];
 
-  expect(url).toBe(
-    "http://127.0.0.1:8000/api/v1/reviews",
-  );
+    expect(url).toBe(
+      "http://127.0.0.1:8000/api/v1/reviews",
+    );
 
-  expect(options.method).toBe("POST");
+    expect(options.method).toBe("POST");
 
-  expect(options.headers).toMatchObject({
-    "Content-Type": "application/json",
-    "X-CodeGuard-API-Key": "test-only-api-key",
+    expect(options.headers).toMatchObject({
+      "Content-Type": "application/json",
+      "X-CodeGuard-API-Key": "test-only-api-key",
+      "X-CodeGuard-Identity": expect.any(String),
+    });
+
+    expect(JSON.parse(String(options.body))).toEqual(
+      createValidPayload(),
+    );
+
+    // Verify that the API key is not exposed in the response.
+    expect(JSON.stringify(responseBody)).not.toContain(
+      "test-only-api-key",
+    );
   });
-
-  expect(JSON.parse(String(options.body))).toEqual(
-    createValidPayload(),
-  );
-
-  // Verify that the API key is not exposed in the browser response.
-  expect(JSON.stringify(responseBody)).not.toContain(
-    "test-only-api-key",
-  );
-});
-
 
   it("preserves an upstream HTTP error status", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
@@ -223,5 +256,49 @@ it("forwards a valid request with the API key server-side", async () => {
     expect(await response.json()).toEqual({
       detail: "CodeGuard review request timed out.",
     });
+  });
+
+  it("returns 401 when the user is not authenticated", async () => {
+    const fetchMock = vi.fn();
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    authMock.mockResolvedValue(null as never);
+
+    const response = await POST(
+      createRequest(JSON.stringify(createValidPayload())),
+    );
+
+    expect(response.status).toBe(401);
+
+    expect(await response.json()).toEqual({
+      detail: "Authentication required.",
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("returns 403 when the GitHub user is not approved", async () => {
+    const fetchMock = vi.fn();
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    authMock.mockResolvedValue({
+      user: {
+        githubLogin: "unapproved-user",
+      },
+    } as never);
+
+    const response = await POST(
+      createRequest(JSON.stringify(createValidPayload())),
+    );
+
+    expect(response.status).toBe(403);
+
+    expect(await response.json()).toEqual({
+      detail: "You are not authorized to access CodeGuard.",
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 });

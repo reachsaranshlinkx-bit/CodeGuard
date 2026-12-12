@@ -14,6 +14,7 @@ from codeguard.services.persisted_review_recovery import (
     PersistedReviewRecoveryService,
 )
 from codeguard.services.pull_request_analyzer import PullRequestAnalyzer
+from codeguard.services.review_history import ReviewHistoryService
 from codeguard.services.review_workflow import ReviewWorkflowService
 from codeguard.services.webhook_review_processor import (
     WebhookReviewProcessor,
@@ -131,6 +132,31 @@ def get_persisted_review_recovery_service(
         )
 
     return PersistedReviewRecoveryService(
+        session_factory=session_factory,
+    )
+
+
+def get_review_history_service(
+    request: Request,
+) -> ReviewHistoryService:
+    """Provide the database-backed review history service."""
+
+    session_factory = cast(
+        async_sessionmaker[AsyncSession] | None,
+        getattr(
+            request.app.state,
+            "database_session_factory",
+            None,
+        ),
+    )
+
+    if session_factory is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unavailable.",
+        )
+
+    return ReviewHistoryService(
         session_factory=session_factory,
     )
 

@@ -761,6 +761,9 @@ def test_signed_webhook_publishes_only_matched_ai_assessments(
             owner: str,
             repo: str,
             pull_number: int,
+            trigger_source: str,
+            requester_github_user_id: str | None = None,
+            requester_github_login: str | None = None,
             delivery_id: str | None = None,
         ):
             analysis_result = await self._analyzer.analyze(
