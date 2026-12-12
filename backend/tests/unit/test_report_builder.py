@@ -515,3 +515,31 @@ def test_combined_report_keeps_static_metadata_and_fingerprint_unchanged() -> No
     assert combined_report.findings[0].title == "Dynamic Code Execution"
     assert combined_report.findings[0].severity == "high"
     assert combined_report.findings[0].cwe == "CWE-95"
+
+
+def test_report_preserves_source_expression_as_evidence() -> None:
+    finding = RiskFinding(
+        rule_id="PY003",
+        severity="high",
+        message="Unsafe pickle deserialization.",
+        file_path="examples/pr_analysis_smoke.py",
+        lineno=6,
+        cwe="CWE-502",
+        evidence="pickle.loads(payload)",
+    )
+
+    analysis = make_analysis(
+        (
+            make_file_result(
+                file_path="examples/pr_analysis_smoke.py",
+                risk_findings=(finding,),
+                changed_line_findings=(finding,),
+            ),
+        )
+    )
+
+    report = build_review_report(analysis)
+
+    assert report.total_findings == 1
+    assert report.findings[0].rule_id == "PY003"
+    assert report.findings[0].evidence == "pickle.loads(payload)"
