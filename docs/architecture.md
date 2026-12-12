@@ -1,9 +1,9 @@
 
 # CodeGuard — System Architecture
 
-- **Document status:** Architecture baseline with implementation updates through M11.3.
-- **Architecture review:** Pending.
-- **Current implementation:** M11.3 — PostgreSQL webhook job queue.
+- **Document status:** Architecture baseline updated through M20.3.
+- **Architecture review:** Pending production deployment architecture review.
+- **Current implementation:** M19.4 staging security foundation and M20.3 GitHub identity-scoped review history, built on the earlier M11.3 PostgreSQL webhook queue.
 
 ---
 
@@ -50,7 +50,7 @@ The system consists of the following major components.
 | Risk Analyzer | Calculates explainable PR risk |
 | Report Generator | Generates structured review reports |
 | PostgreSQL | Stores analysis history and findings |
-| Worker | Handles background analysis in later milestones |
+| Worker | Processes queued GitHub webhook jobs |
 
 ## 4. Architecture Diagram
 
@@ -356,18 +356,18 @@ Responsibilities:
 
 ### workers/
 
-Responsibilities:
+The dedicated webhook worker is implemented and processes queued
+GitHub webhook jobs using the configured SQLite or PostgreSQL queue
+backend.
 
-- Background PR analysis.
-- Retry handling.
-- Processing status.
-- Failure recovery.
+Manual review analysis and webhook job processing remain separate
+workflows.
 
-This module will be introduced when background processing becomes necessary.
+## 7. API Boundaries
 
-## 7. Proposed API Boundaries
+### Initial Proposed API
 
-Initial API design:
+The following table records the original API design and is retained for historical context. It does not represent the current route inventory.
 
 | Method | Endpoint | Responsibility |
 |---|---|---|
@@ -376,9 +376,21 @@ Initial API design:
 | GET | /api/v1/reviews/{review_id} | Retrieve analysis report |
 | GET | /api/v1/reviews | List analysis history |
 
-These are proposed interfaces. Request and response contracts will be finalized during implementation.
+### Currently Implemented API
 
-Additional endpoints for repositories, webhooks, and publishing will be added in later milestones.
+| Method | Endpoint | Responsibility | Access control |
+|---|---|---|---|
+| GET | /health | Application health | Public |
+| POST | /api/v1/reviews | Submit a manual PR review | API key and verified GitHub identity |
+| POST | /api/v1/reviews/publish | Generate a dry-run review or publish an approved review | API key; actual publishing also requires the server-side publishing setting |
+| POST | /api/v1/webhooks/github | Receive GitHub webhook events | GitHub webhook signature verification |
+| GET | /api/v1/webhooks/queue/stats | Retrieve webhook queue statistics | API key |
+| GET | /api/v1/reviews/history | Retrieve requester-owned review history | API key and verified GitHub identity |
+| GET | /api/v1/reviews/history/{analysis_id} | Retrieve requester-owned analysis detail | API key and verified GitHub identity |
+
+The FastAPI route definitions and Pydantic schemas are the source of truth for implemented API contracts.
+
+Additional endpoints may be introduced in future milestones when new functionality is implemented.
 
 ## 8. Database Architecture
 
@@ -414,7 +426,10 @@ Stores recommended test scenarios and their supporting evidence.
 
 Stores webhook event identifiers and processing status for deduplication.
 
-Database models and relationships will be implemented during Milestone 7.
+Database models, repositories and migrations have been implemented
+incrementally, beginning with the persistence and webhook queue
+milestones. M20.3 additionally introduced analysis requester
+ownership and trigger-source classification.
 
 GitHub access tokens must not be stored as plaintext.
 
@@ -655,3 +670,112 @@ Apply migrations using:
 ```powershell
 uv run alembic upgrade head
 ```
+---
+
+## Implementation Update — M19.4: Staging Secret Management
+
+M19.4 introduces security and deployment configuration improvements.
+
+### Secret Management
+
+- Backend configuration supports Docker-mounted secrets.
+- Frontend server-side secret loading supports environment variables and mounted secret files.
+- Sensitive secret files are excluded from Git.
+- Secret validation rejects empty and invalid values.
+- Sensitive modules use explicit server-only boundaries.
+
+### Deployment Configuration
+
+- Updates the staging Docker Compose configuration.
+- Updates Caddy reverse-proxy routing.
+- Separates example environment configuration from actual secret values.
+- Keeps the API, worker, frontend, PostgreSQL and Caddy services separate.
+
+### Security Constraints
+
+- Production credentials must not be committed.
+- Frontend API credentials remain server-side.
+- GitHub review publishing remains disabled unless explicitly configured.
+
+### Verification
+
+M19.4 was merged into main through PR #80.
+
+Local Docker staging configuration and image builds were validated.
+
+---
+
+## Implementation Update — M20.3: GitHub Identity and Review History
+
+M20.3 introduces authenticated GitHub user identity and requester-scoped review history.
+
+### Authentication Architecture
+
+- Next.js uses Auth.js with GitHub OAuth.
+- Approved GitHub usernames are checked against a server-side allowlist.
+- The authenticated session retains the GitHub numeric user ID and login.
+- The frontend creates a short-lived signed identity assertion for the backend.
+- The identity token uses HS256 with issuer `codeguard-frontend` and audience `codeguard-api`.
+- Identity assertions expire after 120 seconds.
+- The backend verifies the signature, issuer, audience, subject, issue time and expiration.
+- The backend API key and identity-signing secret remain server-side.
+
+### Analysis Ownership
+
+The Analysis model stores:
+
+- `requester_github_user_id`
+- `requester_github_login`
+- `trigger_source`
+
+Supported trigger sources:
+
+- `manual`
+- `webhook`
+- `system`
+- `legacy`
+
+Manual analyses require a verified requester identity.
+
+Webhook, system and legacy analyses remain unowned.
+
+### Review History
+
+The backend exposes:
+
+- `GET /api/v1/reviews/history`
+- `GET /api/v1/reviews/history/{analysis_id}`
+
+History retrieval is scoped to the authenticated GitHub numeric user ID.
+
+A user cannot retrieve another user's analysis detail. Cross-user detail access returns HTTP 404.
+
+The frontend provides:
+
+- GitHub login.
+- Protected dashboard access.
+- Review history.
+- Analysis detail and saved report display.
+
+### Database Migration
+
+Migration revision: `dca463238940`
+
+The migration adds requester ownership fields, trigger-source constraints and a requester/creation-time index.
+
+Existing analyses are retained as legacy records without requester ownership.
+
+### Security and Testing
+
+- Signed identity assertions are validated by the backend.
+- Cross-user ownership is covered by PostgreSQL integration tests.
+- Server-side secret and identity modules have explicit server-only boundaries.
+- GitHub review publishing remains disabled in local staging.
+
+### Verification
+
+M20.3 was merged into main through PR #82.
+
+The backend unit tests, PostgreSQL integration tests, frontend tests, Playwright tests, static checks and production frontend build passed.
+
+Local staging authentication, review submission, history persistence and analysis detail were smoke-tested.
