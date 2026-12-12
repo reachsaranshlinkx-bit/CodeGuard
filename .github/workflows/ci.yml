@@ -267,6 +267,19 @@ jobs:
       - name: Run frontend tests
         run: pnpm test
 
+      - name: Generate temporary Playwright authentication secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          auth_secret="$(openssl rand -hex 32)"
+
+          {
+            printf 'AUTH_SECRET=%s\n' "$auth_secret"
+            printf 'CODEGUARD_E2E_AUTH_SECRET=%s\n' "$auth_secret"
+            printf 'PLAYWRIGHT_TEST=1\n'
+          } >> "$GITHUB_ENV"
+
       - name: Run Playwright end-to-end tests
         run: pnpm test:e2e
 
