@@ -13,6 +13,8 @@ on:
       - "deploy/**"
       - "ops/**"
       - "README.md"
+      - ".gitignore"
+      - ".gitattributes"
       - "docs/**"
       - ".github/workflows/ci.yml"
 
@@ -27,6 +29,8 @@ on:
       - "deploy/**"
       - "ops/**"
       - "README.md"
+      - ".gitignore"
+      - ".gitattributes"
       - "docs/**"
       - ".github/workflows/ci.yml"
 
