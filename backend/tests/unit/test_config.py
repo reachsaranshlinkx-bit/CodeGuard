@@ -445,3 +445,128 @@ def test_webhook_job_queue_backend_rejects_unsupported_environment_value(
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_settings_load_secrets_from_directory(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_values = {
+        "CODEGUARD_API_KEY": "test-file-api-key",
+        "CODEGUARD_IDENTITY_SECRET": ("test-identity-secret-value-at-least-32"),
+        "CODEGUARD_GITHUB_TOKEN": "test-file-github-token",
+        "CODEGUARD_DATABASE_URL": (
+            "postgresql+psycopg://test-user:test-password@localhost:5432/test_database"
+        ),
+        "CODEGUARD_GITHUB_WEBHOOK_SECRET": "test-file-webhook-secret",
+    }
+
+    for variable_name, value in secret_values.items():
+        monkeypatch.delenv(variable_name, raising=False)
+        (tmp_path / variable_name).write_text(
+            value,
+            encoding="utf-8",
+        )
+
+    settings = Settings(
+        _env_file=None,
+        _secrets_dir=tmp_path,
+    )
+
+    assert settings.api_key is not None
+    assert settings.api_key.get_secret_value() == secret_values["CODEGUARD_API_KEY"]
+
+    assert settings.github_token is not None
+    assert (
+        settings.github_token.get_secret_value()
+        == secret_values["CODEGUARD_GITHUB_TOKEN"]
+    )
+
+    assert settings.identity_secret is not None
+    assert (
+        settings.identity_secret.get_secret_value()
+        == secret_values["CODEGUARD_IDENTITY_SECRET"]
+    )
+
+    assert settings.database_url is not None
+    assert (
+        settings.database_url.get_secret_value()
+        == secret_values["CODEGUARD_DATABASE_URL"]
+    )
+
+    assert settings.github_webhook_secret is not None
+    assert (
+        settings.github_webhook_secret.get_secret_value()
+        == secret_values["CODEGUARD_GITHUB_WEBHOOK_SECRET"]
+    )
+
+    for value in secret_values.values():
+        assert value not in repr(settings)
+
+
+def test_environment_variable_overrides_secret_file(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret_file = tmp_path / "CODEGUARD_API_KEY"
+    secret_file.write_text(
+        "test-file-api-key",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv(
+        "CODEGUARD_API_KEY",
+        "test-environment-api-key",
+    )
+
+    settings = Settings(
+        _env_file=None,
+        _secrets_dir=tmp_path,
+    )
+
+    assert settings.api_key is not None
+    assert settings.api_key.get_secret_value() == "test-environment-api-key"
+
+
+def test_identity_secret_defaults_to_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("CODEGUARD_IDENTITY_SECRET", raising=False)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.identity_secret is None
+
+
+def test_identity_secret_is_loaded_as_secret(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = "test-identity-secret-value-at-least-32"
+
+    monkeypatch.setenv("CODEGUARD_IDENTITY_SECRET", secret)
+
+    settings = Settings(_env_file=None)
+
+    assert settings.identity_secret is not None
+    assert settings.identity_secret.get_secret_value() == secret
+    assert str(settings.identity_secret) == "**********"
+    assert secret not in repr(settings)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "   ",
+        "too-short",
+        "invalid\r\nsecret",
+    ],
+)
+def test_identity_secret_rejects_invalid_values(
+    value: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CODEGUARD_IDENTITY_SECRET", value)
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)

@@ -41,3 +41,6 @@ backend/check_github_*.py
 
 # Local staging environment files containing credentials
 deploy/staging/*.env
+
+# Local Docker staging secrets - never commit
+deploy/staging/secrets/

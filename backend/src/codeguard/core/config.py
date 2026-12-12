@@ -6,6 +6,8 @@ from typing import Literal
 from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DOCKER_SECRETS_DIR = Path("/run/secrets")
+
 Environment = Literal[
     "development",
     "testing",
@@ -36,6 +38,7 @@ class Settings(BaseSettings):
 
     github_token: SecretStr | None = None
     api_key: SecretStr | None = None
+    identity_secret: SecretStr | None = None
     database_url: SecretStr | None = None
     openai_api_key: SecretStr | None = None
     openai_model: str | None = None
@@ -55,6 +58,7 @@ class Settings(BaseSettings):
         env_prefix="CODEGUARD_",
         case_sensitive=False,
         extra="ignore",
+        secrets_dir=(DOCKER_SECRETS_DIR if DOCKER_SECRETS_DIR.is_dir() else None),
     )
 
     @field_validator("database_url")
@@ -80,6 +84,32 @@ class Settings(BaseSettings):
 
         if "\r" in normalized or "\n" in normalized:
             raise ValueError("CODEGUARD_DATABASE_URL contains invalid characters.")
+
+        return SecretStr(normalized)
+
+    @field_validator("identity_secret")
+    @classmethod
+    def validate_identity_secret(
+        cls,
+        value: SecretStr | None,
+    ) -> SecretStr | None:
+        """Validate the server-to-server identity signing secret."""
+
+        if value is None:
+            return None
+
+        normalized = value.get_secret_value().strip()
+
+        if not normalized:
+            raise ValueError("CODEGUARD_IDENTITY_SECRET cannot be empty.")
+
+        if len(normalized.encode("utf-8")) < 32:
+            raise ValueError(
+                "CODEGUARD_IDENTITY_SECRET must contain at least 32 bytes."
+            )
+
+        if "\r" in normalized or "\n" in normalized:
+            raise ValueError("CODEGUARD_IDENTITY_SECRET contains invalid characters.")
 
         return SecretStr(normalized)
 
