@@ -173,7 +173,26 @@ uv run mypy src
 uv run pytest tests/unit -v
 ```
 
-PostgreSQL integration tests require a separate local test database named `codeguard_test`, reachable at `127.0.0.1:5434`, with migrations applied. Set `CODEGUARD_TEST_DATABASE_URL` to that test database connection URL before running the integration suite. The integration fixture verifies the database name and expected Alembic revision before using it. Do not point this variable at your staging or development database.
+PostgreSQL integration tests require a separate local test database named `codeguard_test`, reachable at `127.0.0.1:5434`, with migrations applied. The commands below create and migrate that test database using the local Docker PostgreSQL service; replace the password placeholder with the URL-encoded password from `backend/.env.postgres`.
+
+From the repository root:
+
+```powershell
+docker compose exec -T postgres psql -U codeguard_app -d postgres -v ON_ERROR_STOP=1 -c "CREATE DATABASE codeguard_test;"
+
+Set-Location .\backend
+$testDatabaseUrl = "postgresql+psycopg://codeguard_app:replace-with-url-encoded-password@127.0.0.1:5434/codeguard_test"
+
+$env:CODEGUARD_DATABASE_URL = $testDatabaseUrl
+uv run alembic upgrade head
+Remove-Item Env:\CODEGUARD_DATABASE_URL
+
+$env:CODEGUARD_TEST_DATABASE_URL = $testDatabaseUrl
+uv run pytest tests/integration -v
+Remove-Item Env:\CODEGUARD_TEST_DATABASE_URL
+```
+
+The integration fixture verifies the database name, loopback host, required tables and expected Alembic revision before using it. Do not point `CODEGUARD_TEST_DATABASE_URL` at your staging or development database. The database creation command is intended for the first setup only; if `codeguard_test` already exists, do not run it again.
 
 ### Frontend
 
