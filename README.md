@@ -251,6 +251,7 @@ GitHub Actions runs backend quality, PostgreSQL integration, Docker Compose and 
 - [Local deployment runbook](docs/deployment-runbook.md)
 - [Software requirements](docs/requirements.md)
 - [Portfolio demo and screenshot checklist](docs/portfolio-demo.md)
+- [Portfolio showcase](docs/portfolio-showcase.md)
 
 ## Portfolio demonstration
 
